@@ -1,0 +1,45 @@
+# CorsixTH-Xbox
+
+An unofficial port of [CorsixTH](https://github.com/CorsixTH/CorsixTH) to the original Xbox, built with NXDK and SDL2. The project adapts the open-source reimplementation of Bullfrog's *Theme Hospital*.
+
+**Build 11d is a development preview.** PC tests passed. Testing on an original Xbox confirmed that typing sounds match the doctor's hand movements and the filing cabinet animation runs at the intended speed.
+
+## Required game files
+
+You must supply your own *Theme Hospital* data. The original game files are excluded from this repository.
+
+| Source | Build 11d status |
+| --- | --- |
+| Original retail PC CD | Tested with the supplied compressed CD edition |
+| [Steam](https://store.steampowered.com/app/2229820/Theme_Hospital/) | Xbox compatibility unverified |
+| [GOG](https://www.gog.com/game/theme_hospital) | Xbox compatibility unverified |
+| [Downloadable demo](https://github.com/CorsixTH/CorsixTH/wiki/Getting-Started) | One level only. Build 11d requires all 12 levels, so the demo alone cannot build this version. |
+
+The desktop CorsixTH project supports more data layouts than this preview. The current converter expects the retail CD's filenames, archive layout and animation tables.
+
+## What you can try
+
+- Browse all 12 retail maps with controller scrolling, animated characters and wall visibility controls.
+- Press **X** on the title screen to enter Free Build on ToxiCity. Build a GP's Office, Pharmacy or Ward shell, move doors and add windows.
+- Select a GP's Office and press **Y** to furnish it. Place a desk, filing cabinet, patient chair and one of two doctors. The doctor will walk between the cabinet and desk automatically.
+
+Layouts last until you exit the executable. Patient consultations, campaign progression, saving and custom map creation are still pending.
+
+## Build and run
+
+1. Prepare Windows with PowerShell, NXDK and its compiled SDL2 libraries, LLVM and MSYS2 UCRT64. See the [build guide](docs/BUILD.md) for paths and tools.
+2. Put a folder named `game_files` **beside** the cloned repository. It should contain `DATA`, `LEVELS`, `QDATA` and `SOUND` directly.
+3. In PowerShell from the repository root, run `.\build.ps1 -HostTest`. The required CorsixTH source subset and Lua 5.4.8 are included.
+4. Copy the contents of `build/disc` to a dedicated game folder on a homebrew-capable original Xbox and launch `default.xbe`. For xemu, use `build/CorsixTH.iso`.
+
+Keep generated packages local. They contain data from your copy of the game.
+
+See the [controller guide and test history](docs/TESTING.md) for controls, hardware results and troubleshooting.
+
+## Contributing
+
+Report the build number, hardware or emulator, video mode, game edition and steps to reproduce the issue. Please keep game data, extracted assets, binaries and disc images out of issues and pull requests.
+
+## Credits and licensing
+
+The Xbox code uses the [MIT License](LICENSE). The project builds on work by the CorsixTH contributors, Simon Tatham, Lua.org, NXDK and SDL. See [third-party notices](NOTICE.md) for source locations and licenses. The code license does not cover *Theme Hospital* game data.

@@ -1,0 +1,4 @@
+* text=auto eol=lf
+vendor/** -text
+vendor/** linguist-vendored
+vendor/** whitespace=-trailing-space,-blank-at-eof,cr-at-eol

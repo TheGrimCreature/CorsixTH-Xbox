@@ -1,0 +1,293 @@
+# CorsixTH on original Xbox · ToxiCity Free Build 11d
+
+## Build 11d hardware results
+
+The tester confirmed on an original Xbox that typing sounds follow the doctor's hand movements and that the filing cabinet animation speed is correct.
+
+## Updating an existing installation
+
+From Build 11 through 11c replace only default.xbe from build/update11d. Check that each keypress follows the doctor's hands, with subtle pitch variation and no extra tap on a held pose. Walking, desk and door animations run at 15 FPS. The cabinet uses its original 10 FPS with opening and closing sounds tied to the frames.
+
+From Build 09, 10 or 10a copy all nine files in `build/update11` into
+the game folder, replacing default.xbe. Keep the other files in place.
+For earlier versions use
+the complete `build/disc` folder. Keep the retail assets local.
+
+## Build 11 GP's Office
+
+Press X at the title and A to build the initial room. Select the office
+and press Y to furnish it. The near walls are hidden while furnishing.
+
+* Move with the D-pad or left stick. X cycles desk, filing cabinet,
+  patient chair, plant, Doctor 1 and Doctor 2. A places the selection.
+* Y turns a preview on empty floor or rotates the furniture under the
+  cursor to its next valid orientation. White removes the highlighted item.
+* One desk, cabinet, chair and doctor start the GP routine automatically.
+  The plant is optional. Each office allows one of each item and one doctor.
+* B returns to the layout while the GP continues working. Press Y on
+  the office and Start to edit. The doctor returns to the placement tile.
+  White there removes the doctor so the other variant can be placed.
+  Start or B resumes work when the office is complete.
+
+The routine adapts GPRoom:doStaffUseCycle for two non-consultant appearances
+with skill 0.5. Each doctor walks between the cabinet and desk with five
+to thirteen desk loops per visit. The chair reserves patient access.
+Consultations, hiring, other optional furnishings and saving are pending.
+The door visitor remains a separate animation check.
+
+## Rooms, doors and windows (Build 10)
+
+1. Press X at the title to enter Free Build. A or Start opens the viewer.
+2. Press A on the initial green GP office plan to build the shell.
+3. Press A again with the room selected. A test patient should enter and
+   exit. Listen for an opening and closing sound in each direction.
+4. Press Black on the room. Cycle through non-corner wall positions with
+   the D-pad. Press X to add or remove a window. A moves the single door
+   to a clear segment. B finishes editing. Press A to test the new door.
+5. Try placing a room flush with a hospital wall. Structural walls stay
+   intact. A blocked move should leave the previous door usable.
+6. Press White after the visit to remove the room. B returns to the title.
+   Press A to check the original ToxiCity layout.
+
+Move on the isometric grid with the D-pad or left stick. Start finds a
+nearby valid site. X cycles GP office, pharmacy and ward. Y cycles three
+square sizes per type. Green allows building, red means blocked, and gold
+selects a room. Placement protects door approaches and corridor connectivity.
+Layouts stay in memory until the executable exits. The calendar and
+viewer walkers pause in the editor.
+
+CorsixTH config_finder.lua and app.lua restrict Free Build to standalone
+custom levels. The Xbox editor uses level 1's layout separately from the
+campaign. It loads the supplied reputation.lua and endconditions.lua with
+a minimal Lua adapter, creates free-build goals and charges no money.
+The port does not yet implement furnishing outside GP offices, full hospital management,
+patient queues, autonomous room visits, disk saves, announcements or music.
+
+The packer builds DOORS.BIN from retail animations 104, 182 and 184.
+The door test reserves the threshold for 39 frames at 15 FPS. Sound
+entries 17 and 18 from SOUND-0.DAT play at the retail animation cues.
+Build 10a mixes opening and closing independently so both clips finish
+at their original speed even when they overlap during the exit.
+If audio hardware initialization fails the application continues silently.
+
+## Build 08 hardware results
+
+The tester reported correct walking, wall clipping and smooth scrolling on
+the original Xbox. FREE stayed at 53,940 KiB. Direct output ran at 60–63 FPS
+with characters enabled or disabled.
+
+The viewer displays the retail title and 12 campaign maps. Two patients,
+a doctor, a nurse and a handyman walk short routes, pause and turn around.
+The viewer uses its own tile search and timer.
+
+## Test the characters
+
+1. Enter map 1 and check the five walkers. White toggles people. Y toggles
+   walls. The calendar overlay can hide part of the scene. Click the right
+   stick twice from the calendar to hide it.
+2. Pan diagonally past moving characters. Watch for trails or missing limbs.
+   On map 3 pan up and right toward the building across the road. Check that
+   feet and shadows disappear behind the foreground brickwork.
+3. Compare D FPS with White on and off while scrolling. Check FREE after
+   several map switches. Press Start to return to the initial camera.
+
+The build runs pack_people.cpp with UCRT64 g++. It reads VSPR-0.DAT/TAB,
+VSTART-1, VFRA-1, VLIST-1 and VELE-1 from game_files/DATA. The generated
+PEOPLE.BIN holds 70 indexed frames (350 KiB). Keep it local with the CD
+assets. NPCs follow separate routes found by breadth-first search on
+passable hospital tiles. They can be outside the initial view on some maps.
+Their walking speed is independent of the accelerated calendar.
+
+## Test the calendar
+
+Enter a map with A or Start. The clock starts in year 1, month 1, day 1.
+It uses CorsixTH's 50 hours per day. The test runs at 10 game hours per
+second. Hold the right trigger for 10× speed. From the start, February
+should arrive after 15.5 seconds at full speed. B pauses at the title,
+A resumes, and switching maps resets the clock. Start only recentres.
+
+The top rows show year, month, day and hour. The other rows are in KiB.
+LUA is the current Lua heap, PRE and POST are available physical memory
+immediately before and after Lua startup, and FREE is available memory
+on the latest clock update. PRE and POST are taken before the viewport
+cache is created. Host runs show zero for console statistics.
+Note all four readings on entry and after several map changes. The heap
+can grow and shrink as Lua collects garbage.
+
+## Scrolling comparison
+
+Cached rendering stores the static view in one additional
+640 × 480 surface (about 1.17 MiB at 32 bits per pixel).
+
+On a map, click the right stick to cycle calendar, profiler, and hidden. Click
+the left stick to switch between cached and full redraw (amber F).
+While on a map, Back selects cached rendering and switches between direct
+output (green D, default) and the SDL window path (green C). On the title
+screen Back still exits. The counter measures rendered frames.
+With people enabled the viewer keeps rendering even at rest. Allow half a second
+of continuous scrolling after each switch for a fresh reading.
+
+Start at the entrance on map 1. Hold the D-pad right for two seconds with
+walls visible. Note the reading, press Start to recenter, press Back and
+repeat. Repeat both runs with Y toggled. Look for stale edges on diagonal
+movement and after map changes. B returns to the title and Back exits.
+
+## Test 04 profiler
+
+D streams the circular cache directly into the NXDK framebuffer. COPY is
+zero by design and SHOW includes the transfer and flush. Check for tearing,
+incorrect colours and stale strips when scrolling diagonally. Compare
+scroll speed between D and C. The frame pacing delay is part of OTHER.
+
+Click the right stick for the panel. Hold the D-pad for at least two
+seconds and record all six rows for each of the four comparisons above.
+Readings are averages over roughly half a second of consecutive rendered
+frames. They reset on button presses and hold when the map is idle.
+
+| Row | Measurement |
+| --- | --- |
+| D / C / F FPS | Direct cached / SDL cached / full redraw frames per second |
+| DRAW | Scenery rendering, including cache maintenance |
+| COPY | Cache to window surface, zero for full redraw |
+| SHOW | Direct transfer or SDL window update |
+| OTHER | Input, overlay, pacing delay and remaining loop work |
+| TOTAL | Mean elapsed time per rendered frame |
+
+Times are in milliseconds, rounded independently. SHOW measures the
+elapsed transfer time including any blocking. It
+does not measure the TV's scanout. The host profile.bmp uses synthetic data.
+
+The D-pad moves 276 pixels per second on each active axis. Full stick
+deflection gives 414 pixels per second per axis. A two-second horizontal
+D-pad run should cover about 552 pixels in either renderer away from edges.
+Subpixel movement carries between frames. A stall over 100 ms contributes
+at most 100 ms of movement to avoid jumping.
+
+## Test 07 automated memory comparison
+
+Enter any map, hold the left trigger and press Start. Release both.
+When DONE appears, photograph the table. B stops the run or returns to the
+previous map with its camera and calendar reset. No log files are written.
+
+Normal switching now uses 41,900 bytes of compressed maps in the existing
+startup buffer. The test runs five blocks of 120 switches each, starting
+and ending on map 1. RAM 1 and 2 use preloaded maps, DISK1 and 2 repeat
+the file reads from build 06, and RAM 3 checks for continued growth.
+Each step decompresses, resets the Lua clock and redraws offscreen. Only
+the progress screen is presented. Each checkpoint follows a Lua collection.
+The table reports available physical memory, kernel pool, system cache,
+committed virtual memory and Lua heap in KiB. The columns overlap and
+should not be added together. Host tests show zero for Xbox counters.
+
+### Original Xbox result
+
+The photographed run completed 600 switches. All six checkpoints showed
+54,420 KiB FREE, 64 KiB CACHE and 25 KiB LUA. No retained growth was
+visible across 360 RAM and 240 disk switches. This weakens the earlier
+file-loading hypothesis. The run resets the calendar, collects Lua garbage
+before sampling and renders maps offscreen. It does not reproduce the
+normal button events, live clock updates or per-map display transfers.
+The earlier manual drops remain unexplained. A follow-up hardware test of
+60 rapid manual switches and 30 seconds idle held at 54,420 KiB FREE.
+
+## Test 06 map loading
+
+Build 05 subsequently showed repeated 4 KiB FREE drops around maps 3–4
+after wrapping. In this NXDK checkout, threaded PDCLib opens a kernel
+mutex per stream but fclose does not call mtx_destroy. Build 06 uses
+CreateFileA, ReadFile and CloseHandle for map, graphics and script loads.
+The SDK itself is unchanged. Windows process handles stayed at 121 across
+1,200 map changes with calendar resets and redraws. On hardware, FREE
+stayed at 54,380 KiB for five minutes idle and two minutes accelerated.
+LUA ranged from 26 to 51 KiB during acceleration. Slow, fast and rapid
+switching saw successive FREE readings of 54,376, 54,372 and 54,368 KiB
+on maps 2, 12 and 10. The cause and long-term trend remain unconfirmed.
+
+## Test 05 hardware results
+
+The original Xbox booted the Lua build. The calendar advanced normally
+and crossed several months with the right trigger held. Direct rendering
+ran at 60–61 FPS with the calendar running.
+
+| Measurement | KiB |
+| --- | ---: |
+| Peak observed Lua heap | 51 |
+| Available before Lua startup (PRE) | 55,752 |
+| Available after Lua startup (POST) | 55,752 |
+| FREE on the map | 54,416 |
+| FREE after several map changes | 54,412 |
+
+PRE and POST are one-time snapshots. Available memory is measured in
+4 KiB pages, while LUA tracks allocations inside the VM. The one-page
+change after switching maps does not establish a leak. Compare repeated
+cycles ending on the same map when testing future builds.
+
+## Test 04 hardware results
+
+User-reported peak readings on the original Xbox. All times are in ms.
+
+| Mode | Scenery | FPS | DRAW | COPY | SHOW | OTHER | TOTAL |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| D | On | 62 | 0.7 | 0.0 | 5.7 | 9.8 | 16.2 |
+| D | Off | 62 | 0.7 | 0.0 | 5.8 | 9.7 | 16.2 |
+
+The tester reported no graphical issues or noticeable change in scrolling
+smoothness. Keep direct output as the default. The loop waits toward a
+16 ms minimum frame time before recording TOTAL. OTHER includes that wait,
+input and profiling. The exact wait time was not measured separately.
+These readings cover static maps only and measure loop rate, not TV refresh.
+
+## Test 03 hardware results
+
+User-reported readings at peak FPS, in milliseconds except FPS.
+
+| Mode | Scenery | FPS | DRAW | COPY | SHOW | OTHER | TOTAL |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| C | On | 34 | 1.0 | 8.2 | 19.2 | 0.6 | 29.1 |
+| C | Off | 34 | 0.9 | 8.7 | 19.3 | 0.7 | 29.6 |
+| F | On | 26 | 18.8 | 0.0 | 19.3 | 0.6 | 38.7 |
+| F | Off | 28 | 15.4 | 0.0 | 19.3 | 0.7 | 35.3 |
+
+## Test 02 hardware results
+
+Measured on the original Xbox while scrolling. Y controls the wall and
+scenery layer. Animated entities and hospital simulation are still absent.
+
+| Rendering mode | Scenery on | Scenery off |
+| --- | --- | --- |
+| Cached (default) | 34–35 FPS | 34–35 FPS |
+| Full redraw | 24–25 FPS | 28–29 FPS |
+
+Caching removed the measured scenery penalty. At 34–35 FPS a frame takes
+about 29 ms. Test 02 measured camera motion in pixels per frame, so faster
+rendering also sped up scrolling.
+
+## Test 01 hardware results
+
+The tester reported 720 × 480 NTSC output. The application requests a
+640 × 480 framebuffer. Loading, colours and framing passed. Map 1 matched
+the host image. Movement, stick release, recentering, wall visibility,
+map navigation and wrapping, B and Back worked. No flicker or floor gaps
+were reported. Scrolling slowed with scenery enabled. No FPS measurement
+was available for that run.
+
+## Test on a softmodded Xbox
+
+1. Transfer the entire contents of `build/disc` in binary mode into a new folder
+   such as E:\Games\THMapTest on a partition with free space. Keep all files
+   together. Leave the dashboard and system files alone.
+2. Launch default.xbe with the dashboard file manager. Check for the title
+   image, readable colours and any cropped edges. If a load fails, note the
+   filename or message before the 15-second error screen closes.
+3. Press A or Start. Compare the entrance with build/map1.bmp from the host
+   test. Move using the left stick and D-pad. Check for drift when released,
+   gaps in the floor, flicker, or jerky motion. Start recentres the camera.
+4. Y toggles walls. A advances one map and X goes back one. Test wrapping
+   between 12 and 1, then repeat a few cycles. Try unplugging and reconnecting
+   the pad. B returns to the title. Back on the title exits the program.
+5. Record the console video mode, last successful step and any error text.
+   A phone photo of unexpected output is useful.
+
+For xemu, load build/CorsixTH.iso and reset the emulated console. It requires a
+working xemu setup with its own boot ROM, BIOS and virtual HDD. The ISO and
+disc folder include retail assets. Keep them local.
