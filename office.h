@@ -85,12 +85,12 @@ struct Office {
   }
 };
 struct OfficeArt {
-  uint8_t bytes[2000001];
-  const uint8_t* frames[31][100];
-  int length[31];
+  uint8_t bytes[2250001];
+  const uint8_t* frames[59][100];
+  int length[59];
   bool load() {
     size_t n = readAsset(ROOT "OFFICE.BIN", bytes, sizeof bytes), offset = 0;
-    for (int k = 0; k < 31; k++) {
+    for (int k = 0; k < 59; k++) {
       if (offset >= n) return false;
       length[k] = bytes[offset++];
       if (!length[k] || length[k] > 100) return false;
@@ -187,7 +187,7 @@ struct GPCycle {
     deskLoops = 5 + randomBelow(9);
     prepare(o, size);
   }
-  void tick(const Office& o, int size, int dt) {
+  void tick(const Office& o, int size, int dt, bool keepSeated = false) {
     units += dt * animationFPS;
     while (stage >= 0) {
       // Cabinet frames last 100 ms as in Build 11. Keep the same time
@@ -212,7 +212,7 @@ struct GPCycle {
         loops = 0;
         stage = 0;
         deskLoops = 5 + randomBelow(9);
-      } else if (stage != 4 || ++loops >= deskLoops)
+      } else if (stage != 4 || (++loops >= deskLoops && !keepSeated))
         stage++;
       prepare(o, size);
     }

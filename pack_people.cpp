@@ -36,19 +36,22 @@ int main() {
        tab = read("../game_files/DATA/VSPR-0.TAB"),
        sprites = read("../game_files/DATA/VSPR-0.DAT");
   // North/east walk and idle IDs from Lua/entities/humanoid.lua.
-  const int ids[] = {16,   18,   24,   26,   0,    2,    8,    10,   32,
-                     34,   40,   42,   1206, 1208, 1650, 1652, 1858, 1860,
-                     1866, 1868, 104,  182,  184,  48,   50,   80,   82,
-                     686,  688,  1950, 88,   90,   56,   58,   72,   74,
-                     64,   66,   32,   34,   42,   88,   90,   56,   58,
-                     72,   74,   64,   66,   32,   34,   42,   718,  718};
+  const int ids[] = {
+      16, 18, 24, 26, 0, 2, 8, 10, 32, 34, 40, 42, 1206, 1208, 1650, 1652, 1858,
+      1860, 1866, 1868, 104, 182, 184, 48, 50, 80, 82, 686, 688, 1950, 88, 90,
+      56, 58, 72, 74, 64, 66, 32, 34, 42, 88, 90, 56, 58, 72, 74, 64, 66, 32,
+      34, 42, 718, 718,
+      // Patient banks: chair (north/east pairs), nod/talk, doors, walk and
+      // idle.
+      678, 680, 702, 704, 694, 696, 736, 744, 182, 184, 16, 18, 24, 26, 2824,
+      2826, 2814, 2818, 2832, 2834, 3002, 2994, 258, 260, 0, 2, 8, 10};
   const int variants[5][6] = {{2, 4, 0, 0, 0, 0},
                               {4, 6, 0, 0, 0, 0},
                               {0, 0, 0, 0, 0, 2},
                               {0, 0, 0, 0, 0, 2},
                               {0, 0, 0, 0, 0, 2}};
   Bytes output, doors, office;
-  for (int k = 0; k < 54; k++) {
+  for (int k = 0; k < int(sizeof(ids) / sizeof(ids[0])); k++) {
     bool item = k >= 23;
     bool door = k >= 20;
     int width = item   ? 192
@@ -66,12 +69,12 @@ int main() {
         unsigned e = word(list, i * 2) * 6;
         if (e >= elements.size()) break;
         int layer = elements.at(e + 4) >> 4, variant = elements.at(e + 5);
+        int actor = k >= 54 ? (k - 54) / 14 : item ? 2 : door ? 0 : k / 4;
+        bool secondDoctor = k >= 41 && k < 54 && k != 52;
         if (variant &&
-            (layer >= 6 || variant != (k >= 41 && k != 52 && layer == 5
-                                           ? 4
-                                           : variants[item   ? 2
-                                                      : door ? 0
-                                                             : k / 4][layer])))
+            (layer >= 6 ||
+             variant !=
+                 (secondDoctor && layer == 5 ? 4 : variants[actor][layer])))
           continue;
         unsigned t = word(elements, e);
         int x = elements[e + 2] - 141 + width / 2,

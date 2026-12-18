@@ -186,7 +186,8 @@ static void renderRegion(SDL_Surface* target, SDL_Rect area, int cameraX,
           if (layer && (!code || code / 2 == 70))
             id = (layer == 1 && pond) ? floor : 0;
           if (sandbox.active) {
-            if (layer && sandbox.furnish >= 0) {
+            if (layer && sandbox.furnish >= 0 &&
+                !sandbox.patientDoor(y * 128 + x, layer)) {
               auto r = sandbox.rooms[sandbox.furnish];
               if (layer == 1 && y == r.y + r.size && x >= r.x &&
                   x < r.x + r.size)
@@ -545,6 +546,32 @@ int main() {
   }
   if (!changeMap(1) || !calendar.freeBuild(true)) return 30;
   sandbox.begin();
+  const Camera startView = sandbox.mapView;
+  int originX = cx, originY = cy;
+  // Partial-tile movement, no drift, and no snap when an editor closes.
+  if (!sandbox.pan(276, 0, 16) || cx != originX + 4 || cy != originY) return 93;
+  if (sandbox.pan(0, 0, 100) || cx != originX + 4) return 94;
+  sandbox.focus();
+  if (cx != originX + 4) return 95;
+  for (int hz = 20; hz <= 100; hz += 20) {
+    sandbox.mapView = startView;
+    sandbox.focus();
+    for (int i = 1; i <= hz; i++)
+      sandbox.pan(276, -138, i * 1000 / hz - (i - 1) * 1000 / hz);
+    if (cx != originX + 276 || cy != originY - 138) return 96;
+    if (abs((sandbox.x - sandbox.y) * 32 - cx) > 32 ||
+        abs((sandbox.x + sandbox.y) * 16 - cy) > 16)
+      return 97;
+  }
+  for (int sign = -1; sign <= 1; sign += 2) {
+    for (int i = 0; i < 100; i++) sandbox.pan(0, sign * 414, 100);
+    if (sandbox.x != (sign < 0 ? 1 : 126) || sandbox.y != sandbox.x) return 98;
+  }
+  sandbox.home();
+  sandbox.focus();
+  if (cx != originX || cy != originY) return 99;
+  printf(
+      "Free Build smooth pan, release, limits and cursor alignment passed\n");
   drawMap(true);
   sandbox.draw();
   if (SDL_SaveBMP(screen, "build/plan.bmp") || !sandbox.place() ||
@@ -641,6 +668,74 @@ int main() {
       sandbox.tickOffices(50);
     }
     if (seen != 63 || sandbox.staff[0].cycles != 2) return 55;
+    auto& visit = sandbox.consult;
+    office.items[2].dir = profile;
+    if (!office.valid(4, 26)) return 78;
+    sandbox.officeButton(SDL_CONTROLLER_BUTTON_A);
+    sandbox.officeButton(SDL_CONTROLLER_BUTTON_B);
+    if (visit.active() || sandbox.furnish != 0) return 79;
+    for (int n = 0; n < 2; n++) {
+      int completed = visit.completed;
+      if (visit.patient != n) sandbox.officeButton(SDL_CONTROLLER_BUTTON_X);
+      for (int id = 9; id <= 10; id++) doorAudio.clips[id].position = 1;
+      sandbox.officeButton(SDL_CONTROLLER_BUTTON_A);
+      if (visit.state != Consultation::Waiting || visit.patient != n) return 80;
+      int phases = 0;
+      for (int j = 0; j < 2000 && visit.active(); j++) {
+        int bit = 1 << visit.state;
+        if (!(phases & bit)) {
+          sandbox.officeButton(SDL_CONTROLLER_BUTTON_A);
+          sandbox.officeButton(SDL_CONTROLLER_BUTTON_X);
+          if (visit.patient != n || !visit.active()) return 81;
+          if (visit.state == Consultation::Seated &&
+              visit.tile != office.items[2].pos)
+            return 82;
+          if (visit.state == Consultation::Leaving && visit.tile != 26)
+            return 83;
+          if (profile == n) {
+            renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);
+            sandbox.draw();
+            char path[64];
+            snprintf(path, sizeof path, "build/visit%d-%d.bmp", n,
+                     int(visit.state));
+            if (SDL_SaveBMP(screen, path)) return 84;
+          }
+        }
+        phases |= bit;
+        sandbox.tickOffices(33);
+      }
+      if (phases != 4094 || visit.active() ||
+          visit.completed != completed + 1 || doorAudio.clips[9].position ||
+          doorAudio.clips[10].position)
+        return 85;
+    }
+    sandbox.officeButton(SDL_CONTROLLER_BUTTON_Y);
+    auto& hall = sandbox.hall;
+    auto doorEdge = sandbox.edge(testRoom, testRoom.door);
+    if (hall.mode != FreeBuild::Hall::Placing || hall.length != 1) return 86;
+    sandbox.move(0, -1, 1000);
+    sandbox.officeButton(SDL_CONTROLLER_BUTTON_A);
+    if (hall.length || visit.active()) return 87;
+    for (int t = 0; t < 16384 && hall.length < 4; t++) {
+      if (!hall.visible(t)) continue;
+      hall.cursor = t;
+      sandbox.routeToOffice();
+    }
+    if (hall.length < 4 || hall.path[hall.length - 1] != doorEdge.outside)
+      return 88;
+    for (int k = 1; k < hall.length; k++)
+      if (!sandbox.canStep(hall.path[k - 1], hall.path[k])) return 89;
+    sandbox.officeButton(SDL_CONTROLLER_BUTTON_A);
+    int before = visit.completed;
+    bool walkedOut = false;
+    for (int j = 0; j < 2000 && hall.mode != FreeBuild::Hall::Idle; j++) {
+      if (hall.mode == FreeBuild::Hall::Leaving) walkedOut = true;
+      sandbox.tickOffices(50);
+    }
+    if (!walkedOut || visit.active() || visit.completed != before + 1 ||
+        hall.index != 0)
+      return 90;
+    office.items[2].dir = 0;
     sandbox.officeButton(SDL_CONTROLLER_BUTTON_B);
     if (sandbox.furnish != -1 || sandbox.staff[0].stage < 0) return 61;
     sandbox.enterOffice();
@@ -650,6 +745,9 @@ int main() {
     sandbox.officeButton(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
     if (office.items[4].pos >= 0) return 56;
   }
+  printf(
+      "GP consultations, chair cues, repeat admission and cancellation "
+      "passed\n");
   // Exercise both mirrored and unmirrored work animations in a larger office.
   for (int d = 0; d < 4; d++) {
     Office rotated{};
@@ -668,6 +766,18 @@ int main() {
       worker.tick(rotated, 6, 100);
     }
     if (worker.cycles != 12) return 65;
+    // Exercise all chair orientations, including the mirrored animations.
+    rotated.items[2] = {12, d};
+    for (int patient = 0; patient < 2; patient++) {
+      Consultation visit{};
+      visit.patient = patient;
+      if (!visit.admit(rotated, 6, 43, d >= 2, worker)) return 91;
+      for (int j = 0; j < 1600 && visit.active(); j++) {
+        worker.tick(rotated, 6, 50, true);
+        visit.tick(rotated, 6, worker, 50);
+      }
+      if (visit.completed != 1 || visit.tile != 43) return 92;
+    }
   }
   for (int i = 2; i < 9; i++)
     if (doorAudio.clips[i].position != 0) return 57;
@@ -1058,7 +1168,9 @@ extern "C" int main() {
         dirty = true;
       }
       dirty |= sandbox.tickOffices(SDL_min(dt, 100u));
-      if ((sandbox.furnish < 0 || sandbox.staff[sandbox.furnish].stage < 0) &&
+      if ((sandbox.furnish < 0 ||
+           sandbox.hall.mode == FreeBuild::Hall::Placing ||
+           sandbox.staff[sandbox.furnish].stage < 0) &&
           pad && sandbox.busy < 0 && sandbox.edit < 0) {
         int u = speed(
             SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX),
@@ -1068,16 +1180,30 @@ extern "C" int main() {
             SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY),
             SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP),
             SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN));
-        dirty |= sandbox.move((u > 0) - (u < 0), (v > 0) - (v < 0), start);
+        if (sandbox.furnish < 0)
+          dirty |= sandbox.pan(u, v, wasTitle ? 0 : dt);
+        else
+          dirty |= sandbox.move((u > 0) - (u < 0), (v > 0) - (v < 0), start);
       }
       if (dirty) {
         renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);
         sandbox.draw();
         problem = "Free Build display";
-        if (SDL_UpdateWindowSurface(window)) return fail();
+        VIDEO_MODE mode = XVideoGetMode();
+        uint8_t* fb = XVideoGetFB();
+        if (direct && fb && mode.bpp == 32 && mode.width >= 640 &&
+            mode.height >= 480 && screen->format->BytesPerPixel == 4) {
+          for (int row = 0; row < 480; row++)
+            writePixels(fb + row * mode.width * 4,
+                        (const Uint8*)screen->pixels + row * screen->pitch,
+                        640);
+          XVideoFlushFB();
+        } else if (SDL_UpdateWindowSurface(window))
+          return fail();
         dirty = false;
       }
-      SDL_Delay(10);
+      Uint32 spent = SDL_GetTicks() - start;
+      if (spent < 16) SDL_Delay(16 - spent);
       continue;
     }
     if (!titleMode && !wasTitle) {

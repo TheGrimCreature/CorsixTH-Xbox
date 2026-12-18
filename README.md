@@ -2,28 +2,29 @@
 
 An unofficial port of [CorsixTH](https://github.com/CorsixTH/CorsixTH) to the original Xbox, built with NXDK and SDL2. The project adapts the open-source reimplementation of Bullfrog's *Theme Hospital*.
 
-**Build 11d is a development preview.** PC tests passed. Testing on an original Xbox confirmed that typing sounds match the doctor's hand movements and the filing cabinet animation runs at the intended speed.
+**Build 12a is a development preview.** Original Xbox testing confirmed smooth Free Build scrolling with the left analog stick and D-pad. A 29-room layout showed no noticeable animation slowdown.
 
 ## Required game files
 
 You must supply your own *Theme Hospital* data. The original game files are excluded from this repository.
 
-| Source | Build 11d status |
+| Source | Build 12a status |
 | --- | --- |
 | Original retail PC CD | Tested with the supplied compressed CD edition |
 | [Steam](https://store.steampowered.com/app/2229820/Theme_Hospital/) | Xbox compatibility unverified |
 | [GOG](https://www.gog.com/game/theme_hospital) | Xbox compatibility unverified |
-| [Downloadable demo](https://github.com/CorsixTH/CorsixTH/wiki/Getting-Started) | One level only. Build 11d requires all 12 levels, so the demo alone cannot build this version. |
+| [Downloadable demo](https://github.com/CorsixTH/CorsixTH/wiki/Getting-Started) | One level only. Build 12a requires all 12 levels, so the demo alone cannot build this version. |
 
 The desktop CorsixTH project supports more data layouts than this preview. The current converter expects the retail CD's filenames, archive layout and animation tables.
 
 ## What you can try
 
 - Browse all 12 retail maps with controller scrolling, animated characters and wall visibility controls.
-- Press **X** on the title screen to enter Free Build on ToxiCity. Build a GP's Office, Pharmacy or Ward shell, move doors and add windows.
+- Press **X** on the title screen to enter Free Build on ToxiCity. Pan freely with the left stick or D-pad. Build a GP's Office, Pharmacy or Ward shell, move doors and add windows.
 - Select a GP's Office and press **Y** to furnish it. Place a desk, filing cabinet, patient chair and one of two doctors. The doctor will walk between the cabinet and desk automatically.
+- In an on-duty office, **X** selects a patient. Press **A** to admit them at the door or **Y** to place them in a nearby corridor.
 
-Layouts last until you exit the executable. Patient consultations, campaign progression, saving and custom map creation are still pending.
+Layouts last until you exit the executable. Diagnosis routing, campaign progression, saving and custom map creation are still pending.
 
 ## Build and run
 

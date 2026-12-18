@@ -30,7 +30,7 @@ try {
     $archive=[IO.File]::ReadAllBytes((Resolve-Path '..\game_files\SOUND\DATA\SOUND-0.DAT'))
     $header=[BitConverter]::ToUInt32($archive,$archive.Length-4)
     $table=[BitConverter]::ToUInt32($archive,$header+50)
-    $sounds=@{17='DOOROPE3.WAV';18='DOORCLO2.WAV';19='OCABSHRT.WAV';20='CCABSHRT.WAV';22='SQUEAK1.WAV';9='TYPING.WAV';7='PLAC_ST2.WAV';70='PLACE_R.WAV';25='SCRATCH.WAV'}
+    $sounds=@{17='DOOROPE3.WAV';18='DOORCLO2.WAV';19='OCABSHRT.WAV';20='CCABSHRT.WAV';22='SQUEAK1.WAV';9='TYPING.WAV';7='PLAC_ST2.WAV';70='PLACE_R.WAV';25='SCRATCH.WAV';31='SIT.WAV';32='GETUP.WAV'}
     foreach ($index in $sounds.Keys) {
         $entry=$table+32*$index
         $name=[Text.Encoding]::ASCII.GetString($archive,$entry,16).Split([char]0)[0]
@@ -67,10 +67,10 @@ try {
         "-merge:.edata=.edataxb","-include:_automount_d_drive","-out:build\main.exe","build\viewer.obj","build\rnc.obj",
         "-libpath:$lib","libnxdk.lib","libnxdk_automount_d.lib","libnxdk_hal.lib","libpdclib.lib","libwinapi.lib",
         "libxboxrt.lib","libSDL2.lib","nxdk_usb.lib","libpbkit.lib","winmm.lib","$lib\xboxkrnl\libxboxkrnl.lib") + @($units | ForEach-Object {"build\lua\$_.o"}))
-    Invoke-Checked "$Sdk\tools\cxbe\cxbe.exe" @("-OUT:build\disc\default.xbe","-TITLE:CorsixTH Free Build 11d","build\main.exe")
-    New-Item -Force -ItemType Directory build\update11 | Out-Null
-    Copy-Item build\disc\default.xbe,build\disc\OFFICE.BIN,build\disc\OCABSHRT.WAV,build\disc\CCABSHRT.WAV,build\disc\SQUEAK1.WAV,build\disc\TYPING.WAV,build\disc\PLAC_ST2.WAV,build\disc\PLACE_R.WAV,build\disc\SCRATCH.WAV build\update11 -Force
-    New-Item -Force -ItemType Directory build\update11d | Out-Null
-    Copy-Item build\disc\default.xbe build\update11d -Force
+    Invoke-Checked "$Sdk\tools\cxbe\cxbe.exe" @("-OUT:build\disc\default.xbe","-TITLE:CorsixTH Free Build 12a","build\main.exe")
+    New-Item -Force -ItemType Directory build\update12 | Out-Null
+    Copy-Item build\disc\default.xbe,build\disc\OFFICE.BIN,build\disc\SIT.WAV,build\disc\GETUP.WAV build\update12 -Force
+    New-Item -Force -ItemType Directory build\update12a | Out-Null
+    Copy-Item build\disc\default.xbe build\update12a -Force
     Invoke-Checked "$Sdk\tools\extract-xiso\build\extract-xiso.exe" @("-c","build\disc","$PSScriptRoot\build\CorsixTH.iso")
 } finally { Pop-Location }

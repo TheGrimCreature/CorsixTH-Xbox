@@ -1,5 +1,5 @@
 #pragma once
-#include "office.h"
+#include "consultation.h"
 #include "people.h"
 
 // Room minimums and floor IDs follow Lua/rooms/{gp,pharmacy,ward}.lua.
@@ -14,6 +14,7 @@ struct FreeBuild {
   int count = 0, x = 0, y = 0, type = 0, extra = 0;
   bool active = false, started = false;
   uint8_t tiles[128 * 128][3]{};
+  Camera mapView;
   int repeatX = 0, repeatY = 0;
   Uint32 nextMove = 0;
   static constexpr int doorCode = 255, frameBytes = 144 * 104;
@@ -46,6 +47,73 @@ struct FreeBuild {
   Uint16 owner[16384]{};
   int furnish = -1, choice = 0, rotation = 0;
   GPCycle staff[256];
+  Consultation consult;
+  // Route within the office view so the entire walk stays on screen.
+  struct Hall {
+    enum Mode { Idle, Placing, Arriving, Inside, Leaving };
+    Mode mode = Idle;
+    int cursor = 0, length = 0, index = 0, units = 0;
+    Uint16 path[512]{};
+    bool walking() const { return mode == Arriving || mode == Leaving; }
+    bool visible(int t) const {
+      int x = People::worldX(t) - cx, y = People::worldY(t) - cy;
+      return abs(x) <= 272 && y >= -94 && y <= 124;
+    }
+    int step() const { return mode == Leaving ? -1 : 1; }
+    bool tick(int dt) {
+      units += dt * animationFPS;
+      if (units < walkUnits) return false;
+      units -= walkUnits;
+      index += step();
+      return mode == Arriving ? index == length - 1 : index == 0;
+    }
+    void paint(const Consultation& c, SDL_Surface* dst, SDL_Rect clip, int t,
+               int px, int py) const {
+      if (mode == Placing && cursor == t && length)
+        officeArt.paint(dst, clip, px, py, c.bank() + 12, 0, false, true);
+      if (!walking() || t != path[index]) return;
+      int d = path[index + step()] - t;
+      bool flip = d == -1 || d == 128;
+      officeArt.paint(dst, clip, px + (flip ? -32 : 32) * units / walkUnits,
+                      py + (d > 0 ? 16 : -16) * units / walkUnits,
+                      c.bank() + 10 + (d > 0), units / 1000, flip);
+    }
+  } hall;
+  void routeToOffice() {
+    auto r = rooms[furnish];
+    int goal = edge(r, r.door).outside;
+    hall.length = 0;
+    if (!corridor(hall.cursor) || People::cell(hall.cursor)[1]) return;
+    static Uint16 parent[16384];
+    memset(parent, 0xff, sizeof parent);
+    int head = 0, tail = 1;
+    parent[goal] = goal;
+    hall.path[0] = goal;
+    const int directions[] = {1, -1, 128, -128};
+    while (head < tail && parent[hall.cursor] == 65535) {
+      int t = hall.path[head++];
+      for (int d : directions) {
+        int n = t + d;
+        if (n < 0 || n >= 16384 || parent[n] != 65535 || !hall.visible(n) ||
+            !corridor(n) || People::cell(n)[1] || !canStep(t, n))
+          continue;
+        if (tail >= 512) return;
+        hall.path[tail++] = n;
+        parent[n] = t;
+      }
+    }
+    if (parent[hall.cursor] == 65535) return;
+    for (int t = hall.cursor;; t = parent[t]) {
+      hall.path[hall.length++] = t;
+      if (t == goal) break;
+    }
+  }
+  bool patientDoor(int t, int layer) const {
+    if (furnish < 0 || hall.walking() || !consult.atDoor()) return false;
+    auto r = rooms[furnish];
+    auto e = edge(r, r.door);
+    return t == e.tile() && layer == e.layer();
+  }
   bool tickOffices(int dt) {
     bool redraw = false;
     for (int i = 0; i < count; i++) {
@@ -55,7 +123,24 @@ struct FreeBuild {
       gp.audible = abs((r.x - r.y) * 32 - cx) < 320 + r.size * 32 &&
                    abs((r.x + r.y + r.size - 1) * 16 - cy) < 300 + r.size * 16;
       int before = gp.stage, frame = gp.frame;
-      gp.tick(offices[i], r.size, dt);
+      bool visiting = i == furnish && consult.active() && !hall.walking();
+      if (i == furnish && hall.walking()) {
+        if (hall.tick(dt))
+          hall.mode = hall.mode == Hall::Arriving ? Hall::Inside : Hall::Idle;
+        redraw = true;
+      }
+      gp.tick(offices[i], r.size, dt, visiting);
+      if (visiting) {
+        consult.tick(offices[i], r.size, gp, dt);
+        if (hall.mode == Hall::Inside &&
+            consult.state == Consultation::Depart) {
+          hall.mode = Hall::Leaving;
+          hall.units = 0;
+          consult.cancel();
+          ++consult.completed;
+        }
+        redraw = true;
+      }
       if (gp.audible &&
           (gp.walking() || before != gp.stage || frame != gp.frame))
         redraw = true;
@@ -88,7 +173,38 @@ struct FreeBuild {
   }
   void officeButton(int button) {
     auto& gp = staff[furnish];
+    if (consult.active() || hall.walking()) {
+      if (button == SDL_CONTROLLER_BUTTON_B) {
+        consult.cancel();
+        hall.mode = Hall::Idle;
+      }
+      return;
+    }
     if (gp.stage >= 0) {
+      if (button == SDL_CONTROLLER_BUTTON_X) consult.patient ^= 1;
+      if (hall.mode == Hall::Placing) {
+        if (button == SDL_CONTROLLER_BUTTON_B) hall.mode = Hall::Idle;
+        if (button != SDL_CONTROLLER_BUTTON_A || !hall.length) return;
+      }
+      if (button == SDL_CONTROLLER_BUTTON_Y) {
+        auto r = rooms[furnish];
+        hall.cursor = edge(r, r.door).outside;
+        hall.mode = Hall::Placing;
+        routeToOffice();
+        repeatX = repeatY = 0;
+        return;
+      }
+      if (button == SDL_CONTROLLER_BUTTON_A) {
+        auto r = rooms[furnish];
+        auto e = edge(r, r.door);
+        if (canStep(e.outside, e.inside))
+          consult.admit(offices[furnish], r.size, entry(r, r.door),
+                        e.inside > e.outside, gp);
+        if (consult.active() && hall.mode == Hall::Placing) {
+          hall.mode = hall.length > 1 ? Hall::Arriving : Hall::Idle;
+          hall.units = hall.index = 0;
+        }
+      }
       if (button == SDL_CONTROLLER_BUTTON_B)
         furnish = -1;
       else if (button == SDL_CONTROLLER_BUTTON_START)
@@ -142,6 +258,7 @@ struct FreeBuild {
   }
   void paintOffice(SDL_Surface* dst, SDL_Rect clip, int t, int px,
                    int py) const {
+    hall.paint(consult, dst, clip, t, px, py);
     int i = owner[t] - 1;
     if (i < 0) return;
     const auto& o = offices[i];
@@ -168,6 +285,10 @@ struct FreeBuild {
         dx = a.dir < 2 ? -32 : a.dir == 2 ? 64 : 32;
         dy = a.dir == 2 ? 32 : 16;
       }
+      if (i == furnish && k == 2 && consult.seated()) {
+        id = consult.anim;
+        f = consult.frame;
+      }
       if (running) {
         if (k == 4) {
           if (!gp.walking() || p != gp.tile) continue;
@@ -189,6 +310,8 @@ struct FreeBuild {
       if (p == anchor)
         officeArt.paint(dst, clip, px + dx, py + dy, id, f, flip, ghost);
     }
+    if (i == furnish && consult.walking() && p == consult.tile)
+      consult.paintWalk(dst, clip, px, py);
   }
   void officeHUD() const {
     auto& gp = staff[furnish];
@@ -208,13 +331,41 @@ struct FreeBuild {
     drawText(screen, 482, 60, o.items[4].dir ? "DOC 2" : "DOC 1",
              o.items[4].pos >= 0 ? green : red);
     if (gp.stage >= 0) {
-      drawText(screen, 48, 34, "GP OFFICE   ON DUTY", white);
-      drawText(screen, 48, 402,
-               gp.stage < 2   ? "FILING CABINET"
-               : gp.stage < 6 ? "DESK"
-                              : "RETURNING",
-               green);
-      drawText(screen, 48, 428, "START EDIT              B DONE", white);
+      char title[43];
+      SDL_snprintf(title, sizeof title, "GP OFFICE    VISITS %d",
+                   consult.completed);
+      drawText(screen, 48, 34, title, white);
+      if (hall.mode == Hall::Placing) {
+        int x = 320 + People::worldX(hall.cursor) - cx,
+            y = 240 + People::worldY(hall.cursor) - cy;
+        for (int j = 0; j < 16; j++)
+          for (int sign = -1; sign <= 1; sign += 2) {
+            SDL_Rect mark = {x + sign * 2 * j - 1, y - 16 + j, 3, 2};
+            SDL_FillRect(screen, &mark, hall.length ? green : red);
+            mark.y = y + 16 - j;
+            SDL_FillRect(screen, &mark, hall.length ? green : red);
+          }
+        drawText(screen, 48, 402,
+                 hall.length ? "A PLACE IN CORRIDOR" : "NO CLEAR ROUTE",
+                 hall.length ? green : red);
+        drawText(screen, 48, 428, "DPAD MOVE    X PATIENT   B BACK", white);
+      } else if (hall.walking()) {
+        drawText(screen, 48, 402,
+                 hall.mode == Hall::Arriving ? "WALKING TO OFFICE"
+                                             : "LEAVING OFFICE",
+                 green);
+        drawText(screen, 48, 428, "B CANCEL WALK", white);
+      } else if (consult.active()) {
+        drawText(screen, 48, 402, consult.label(), green);
+        drawText(screen, 48, 428, "B CANCEL VISIT", white);
+      } else {
+        drawText(screen, 48, 402,
+                 consult.patient ? "FEMALE PATIENT    A ADMIT"
+                                 : "MALE PATIENT      A ADMIT",
+                 green);
+        drawText(screen, 48, 428, "X PATIENT   Y PLACE   START EDIT   B DONE",
+                 white);
+      }
       return;
     }
     bool ok = allowed();
@@ -300,6 +451,13 @@ struct FreeBuild {
   }
   void paintDoor(SDL_Surface* target, SDL_Rect clip, int tile, int px, int py,
                  bool mirror) const {
+    bool patient = patientDoor(tile, mirror ? 2 : 1);
+    if (patient && (consult.state == Consultation::Entering ||
+                    consult.state == Consultation::Leaving)) {
+      officeArt.paint(target, clip, px, py, consult.anim, consult.frame,
+                      mirror != consult.flippedDoor());
+      return;
+    }
     auto blit = [&](const uint8_t* pixels, int w, int h, int left, int top,
                     bool flip) {
       if (mirror) {
@@ -321,6 +479,11 @@ struct FreeBuild {
     };
     int frame = 0;
     int step = sequence(phase);
+    if (patient && consult.reverse)
+      officeArt.paint(
+          target, clip, px + (mirror ? -32 : 32), py - 16,
+          consult.bank() + 12 + (consult.state == Consultation::Waiting), 0,
+          !mirror);
     if (tile == busy && mirror == (crossing.layer() == 2)) {
       // CorsixTH walk.lua uses the leaving sequence for north and the
       // horizontally flipped entering sequence for south.
@@ -330,6 +493,11 @@ struct FreeBuild {
         blit(people.art + 13 * People::frameSize, 64, 80, px, py - 68, true);
     }
     blit(doors + frame * frameBytes, 144, 104, px - 72, py - 64, frame >= 13);
+    if (patient && !consult.reverse)
+      officeArt.paint(
+          target, clip, px, py,
+          consult.bank() + 12 + (consult.state == Consultation::Depart), 0,
+          mirror);
     if (tile == busy && mirror == (crossing.layer() == 2) && !frame &&
         visitor == tile)
       blit(people.art + (step < 4 ? 12 : 13) * People::frameSize, 64, 80,
@@ -483,7 +651,7 @@ struct FreeBuild {
     rebuild();
     return true;
   }
-  void home() {
+  void findSite() {
     int tile = level[163876] + level[163877] * 256;
     x = tile % 128;
     y = tile / 128;
@@ -499,8 +667,32 @@ struct FreeBuild {
     x = ox;
     y = oy;
   }
+  void home() {
+    findSite();
+    mapView.reset((x - y) * 32, (x + y) * 16);
+  }
+  // The camera keeps fractional pixels. Only the construction cursor snaps.
+  void mapFocus() {
+    cx = mapView.x();
+    cy = mapView.y();
+    x = (mapView.u + 32000) / 64000;
+    y = (mapView.v + 32000) / 64000;
+  }
+  bool pan(int vx, int vy, Uint32 dt) {
+    if ((!vx && !vy) || busy >= 0 || furnish >= 0 || edit >= 0) return false;
+    int oldX = cx, oldY = cy, oldTileX = x, oldTileY = y;
+    mapView.advance(vx, vy, dt);
+    mapView.u = SDL_max(64000, SDL_min(126 * 64000, mapView.u));
+    mapView.v = SDL_max(64000, SDL_min(126 * 64000, mapView.v));
+    mapFocus();
+    return oldX != cx || oldY != cy || oldTileX != x || oldTileY != y;
+  }
   void focus() {
-    Room r = furnish >= 0 ? rooms[furnish] : edit >= 0 ? rooms[edit] : plan();
+    if (furnish < 0 && edit < 0) {
+      mapFocus();
+      return;
+    }
+    Room r = rooms[furnish >= 0 ? furnish : edit];
     cx = (r.x - r.y) * 32;
     cy = (r.x + r.y + r.size - 1) * 16 - 10;
   }
@@ -515,12 +707,21 @@ struct FreeBuild {
     cacheValid = false;
   }
   bool move(int u, int v, Uint32 now) {
+    if (furnish < 0) return false;
     bool first = u != repeatX || v != repeatY;
     repeatX = u;
     repeatY = v;
     if (!u && !v) return false;
     if (!first && Sint32(now - nextMove) < 0) return false;
     nextMove = now + (first ? 290 : 105);
+    if (hall.mode == Hall::Placing) {
+      int next = hall.cursor + u + 128 * v;
+      if (next >= 0 && next < 16384 && hall.visible(next)) {
+        hall.cursor = next;
+        routeToOffice();
+      }
+      return true;
+    }
     x = SDL_min(126, SDL_max(1, x + u));
     y = SDL_min(126, SDL_max(1, y + v));
     if (furnish >= 0) {
@@ -563,7 +764,7 @@ struct FreeBuild {
                 SDL_FillRect(screen, &edges[e], ink);
           }
         }
-    SDL_Rect marker = {316, 236 + (x + y) * 16 - cy, 8, 8};
+    SDL_Rect marker = {316 + (x - y) * 32 - cx, 236 + (x + y) * 16 - cy, 8, 8};
     if (busy < 0 && edit < 0) SDL_FillRect(screen, &marker, white);
     SDL_Rect bar = {32, 24, 576, 40}, footer = {32, 390, 576, 64};
     SDL_FillRect(screen, &bar, navy);

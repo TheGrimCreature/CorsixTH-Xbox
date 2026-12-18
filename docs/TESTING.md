@@ -1,17 +1,64 @@
-# CorsixTH on original Xbox · ToxiCity Free Build 11d
+# CorsixTH on original Xbox - ToxiCity Free Build 12a
+
+## Build 12a hardware results
+
+Scrolling was smooth on an original Xbox with both the left analog stick
+and the D-pad. The tester built 27 pharmacies and two GP's Offices for a
+total of 29 rooms and observed no noticeable change in animation speed.
+This was a visual check. No frame rate measurements were recorded.
+
+## Build 12a map scrolling
+
+From Build 12 replace only `default.xbe` using `build/update12a`.
+Pan the layout with the left stick or D-pad. The stick controls speed,
+and the D-pad uses a constant speed. The white marker shows the tile
+selected for construction. Wall editing, furniture and patient placement
+retain precise selection. Start finds a nearby build site.
+
+Check horizontal, vertical and diagonal movement, including short taps
+and release. Return from an office or wall editor and check that the
+camera returns to the same spot. Try scrolling across a crowded layout.
+
+## Build 12 hardware results
+
+On an original Xbox the tester confirmed walking, door transitions, chair
+alignment, audio synchronization and consecutive consultations. A layout
+with 19 rooms covering most usable interior space showed no noticeable
+slowdown in animation or scrolling. This was a visual check before the
+Build 12a camera change.
+
+## Build 12 GP consultations
+
+From Build 11d copy all four files from `build/update12` into your game
+folder. Replace `default.xbe` and `OFFICE.BIN` together and add `SIT.WAV`
+and `GETUP.WAV`. For a clean installation copy the full `build/disc` folder.
+
+1. From the title press X, build a GP's Office with A, then press Y.
+   Place a desk, filing cabinet, patient chair and one doctor.
+2. When the GP starts work, X switches between male and female patients.
+   A admits the patient at the door of the selected office.
+3. Alternatively press Y, move with the D-pad or stick and press A on a
+   green corridor tile. Red marks an invalid spot or a route that would
+   leave the current view.
+4. The patient waits until the doctor is at the desk, enters, walks to the
+   chair and sits down. Check the door sounds, sit and stand cues and the
+   doctor's typing. The doctor stays seated to keep the aisle clear.
+5. Watch the patient exit and the visit count increase. A patient placed
+   in a corridor walks back to the starting tile. Repeat with the other
+   patient. B cancels an active visit. When idle B leaves the office.
+6. Try a rotated chair and a different door position. Check that the GP
+   resumes the cabinet routine and Start allows editing between visits.
+
+The preview handles one selected visit at a time. The GP uses the CorsixTH
+skill formula with skill 0.5 and up to three extra desk cycles. The visit
+count covers all offices for the session. Reception queues, disease
+simulation, payments and referrals are pending.
 
 ## Build 11d hardware results
 
-The tester confirmed on an original Xbox that typing sounds follow the doctor's hand movements and that the filing cabinet animation speed is correct.
-
-## Updating an existing installation
-
-From Build 11 through 11c replace only default.xbe from build/update11d. Check that each keypress follows the doctor's hands, with subtle pitch variation and no extra tap on a held pose. Walking, desk and door animations run at 15 FPS. The cabinet uses its original 10 FPS with opening and closing sounds tied to the frames.
-
-From Build 09, 10 or 10a copy all nine files in `build/update11` into
-the game folder, replacing default.xbe. Keep the other files in place.
-For earlier versions use
-the complete `build/disc` folder. Keep the retail assets local.
+The tester confirmed on an original Xbox that typing sounds follow the
+doctor's hand movements and that the cabinet animation speed is correct.
+Walking, desk and door animations run at 15 FPS. The cabinet uses 10 FPS.
 
 ## Build 11 GP's Office
 
@@ -32,7 +79,7 @@ and press Y to furnish it. The near walls are hidden while furnishing.
 The routine adapts GPRoom:doStaffUseCycle for two non-consultant appearances
 with skill 0.5. Each doctor walks between the cabinet and desk with five
 to thirteen desk loops per visit. The chair reserves patient access.
-Consultations, hiring, other optional furnishings and saving are pending.
+Hiring, other optional furnishings and saving are pending.
 The door visitor remains a separate animation check.
 
 ## Rooms, doors and windows (Build 10)
@@ -49,7 +96,7 @@ The door visitor remains a separate animation check.
 6. Press White after the visit to remove the room. B returns to the title.
    Press A to check the original ToxiCity layout.
 
-Move on the isometric grid with the D-pad or left stick. Start finds a
+Pan with the D-pad or left stick. Start finds a
 nearby valid site. X cycles GP office, pharmacy and ward. Y cycles three
 square sizes per type. Green allows building, red means blocked, and gold
 selects a room. Placement protects door approaches and corridor connectivity.
@@ -73,7 +120,7 @@ If audio hardware initialization fails the application continues silently.
 ## Build 08 hardware results
 
 The tester reported correct walking, wall clipping and smooth scrolling on
-the original Xbox. FREE stayed at 53,940 KiB. Direct output ran at 60–63 FPS
+the original Xbox. FREE stayed at 53,940 KiB. Direct output ran at 60â€“63 FPS
 with characters enabled or disabled.
 
 The viewer displays the retail title and 12 campaign maps. Two patients,
@@ -102,7 +149,7 @@ Their walking speed is independent of the accelerated calendar.
 
 Enter a map with A or Start. The clock starts in year 1, month 1, day 1.
 It uses CorsixTH's 50 hours per day. The test runs at 10 game hours per
-second. Hold the right trigger for 10× speed. From the start, February
+second. Hold the right trigger for 10Ã— speed. From the start, February
 should arrive after 15.5 seconds at full speed. B pauses at the title,
 A resumes, and switching maps resets the clock. Start only recentres.
 
@@ -117,7 +164,7 @@ can grow and shrink as Lua collects garbage.
 ## Scrolling comparison
 
 Cached rendering stores the static view in one additional
-640 × 480 surface (about 1.17 MiB at 32 bits per pixel).
+640 Ã— 480 surface (about 1.17 MiB at 32 bits per pixel).
 
 On a map, click the right stick to cycle calendar, profiler, and hidden. Click
 the left stick to switch between cached and full redraw (amber F).
@@ -192,7 +239,7 @@ The earlier manual drops remain unexplained. A follow-up hardware test of
 
 ## Test 06 map loading
 
-Build 05 subsequently showed repeated 4 KiB FREE drops around maps 3–4
+Build 05 subsequently showed repeated 4 KiB FREE drops around maps 3â€“4
 after wrapping. In this NXDK checkout, threaded PDCLib opens a kernel
 mutex per stream but fclose does not call mtx_destroy. Build 06 uses
 CreateFileA, ReadFile and CloseHandle for map, graphics and script loads.
@@ -207,7 +254,7 @@ on maps 2, 12 and 10. The cause and long-term trend remain unconfirmed.
 
 The original Xbox booted the Lua build. The calendar advanced normally
 and crossed several months with the right trigger held. Direct rendering
-ran at 60–61 FPS with the calendar running.
+ran at 60â€“61 FPS with the calendar running.
 
 | Measurement | KiB |
 | --- | ---: |
@@ -255,17 +302,17 @@ scenery layer. Animated entities and hospital simulation are still absent.
 
 | Rendering mode | Scenery on | Scenery off |
 | --- | --- | --- |
-| Cached (default) | 34–35 FPS | 34–35 FPS |
-| Full redraw | 24–25 FPS | 28–29 FPS |
+| Cached (default) | 34â€“35 FPS | 34â€“35 FPS |
+| Full redraw | 24â€“25 FPS | 28â€“29 FPS |
 
-Caching removed the measured scenery penalty. At 34–35 FPS a frame takes
+Caching removed the measured scenery penalty. At 34â€“35 FPS a frame takes
 about 29 ms. Test 02 measured camera motion in pixels per frame, so faster
 rendering also sped up scrolling.
 
 ## Test 01 hardware results
 
-The tester reported 720 × 480 NTSC output. The application requests a
-640 × 480 framebuffer. Loading, colours and framing passed. Map 1 matched
+The tester reported 720 Ã— 480 NTSC output. The application requests a
+640 Ã— 480 framebuffer. Loading, colours and framing passed. Map 1 matched
 the host image. Movement, stick release, recentering, wall visibility,
 map navigation and wrapping, B and Back worked. No flicker or floor gaps
 were reported. Scrolling slowed with scenery enabled. No FPS measurement

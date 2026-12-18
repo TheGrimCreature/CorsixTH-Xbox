@@ -7,7 +7,7 @@ struct DoorAudio {
     Sint16* samples = nullptr;
     Uint32 count = 0;
     Uint32 position = 0, rate = 147;
-  } clips[9];
+  } clips[11];
   // Borrow sample buffers so repeated cues can ring out independently.
   Clip tails[16]{};
   int oldest = 0;
@@ -37,8 +37,9 @@ struct DoorAudio {
     const char* paths[] = {
         ROOT "DOOROPE3.WAV", ROOT "DOORCLO2.WAV", ROOT "OCABSHRT.WAV",
         ROOT "CCABSHRT.WAV", ROOT "SQUEAK1.WAV",  ROOT "TYPING.WAV",
-        ROOT "PLAC_ST2.WAV", ROOT "PLACE_R.WAV",  ROOT "SCRATCH.WAV"};
-    for (int i = 0; i < 9; ++i) {
+        ROOT "PLAC_ST2.WAV", ROOT "PLACE_R.WAV",  ROOT "SCRATCH.WAV",
+        ROOT "SIT.WAV",      ROOT "GETUP.WAV"};
+    for (int i = 0; i < 11; ++i) {
       size_t size = readAsset(paths[i], packed, sizeof packed);
       if (!size) return false;
       SDL_AudioSpec format{};
