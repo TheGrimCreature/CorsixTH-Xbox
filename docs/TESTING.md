@@ -1,4 +1,58 @@
-# CorsixTH on original Xbox - ToxiCity Free Build 12a
+# CorsixTH on original Xbox - ToxiCity Free Build 13a
+
+## Build 13a filing cabinet rendering
+
+The original Xbox retest confirmed that the filing cabinet no longer clips
+through the wall during use.
+
+From Build 13 replace only `default.xbe` using `build/update13a`.
+Check the west-facing cabinet as the doctor opens and closes it, with
+the near walls visible. Cabinet use still runs at 10 FPS.
+
+The host test compares opaque foreground wall pixels across 2,784 frames
+in a 4×4 office. It covers both doctors, all perimeter tiles, usable
+orientations, two door positions, and walls with and without windows.
+The failing frame count fell from 480 to zero after correcting draw order.
+See `build/cab-full.bmp` and `build/cab-cut.bmp` for closed/open pairs.
+Rows run north, east, south and west from top to bottom.
+
+## Build 13 hardware results
+
+The tester confirmed that 20 patients queued in order, advanced naturally
+and distributed themselves between available doctors. A filing cabinet
+clipped through the wall during use, prompting the Build 13a render test.
+
+## Build 13 reception
+
+From Build 12a copy both `default.xbe` and `OFFICE.BIN` from
+`build/update13` into the game folder. For a clean install use
+`build/disc`. The animation bank now contains reception sprites.
+
+1. Build and furnish a GP's Office with a doctor. Press B to leave
+   furnishing so reception can refer patients to it.
+2. In the Free Build layout click the left stick (L3). Pan to open
+   corridor floor, leaving space for the line. Y rotates the preview.
+   Green marks the patient side, white the staff side and gold the desk.
+   Red means blocked. A places the desk.
+3. With the desk selected press A again to assign a receptionist. Watch
+   the receptionist walk in from the white side. X switches patient
+   type and A adds one patient at the back of the line.
+4. Add three patients, alternating types. The front patient checks in
+   for about 2.9 seconds before routing to the nearest available GP.
+   The line advances in arrival order. If no office is reachable the
+   patient waits and reception retries. Check that VISITS increases
+   after a patient finishes the consultation and leaves the room.
+5. Try a second staffed GP's Office. Both offices can receive referrals
+   concurrently. A reserved office becomes editable once its visit ends.
+6. White removes the last waiting patient. With the queue empty White
+   unassigns the receptionist, then removes the empty desk. B returns
+   to the layout. Reception continues working while you build.
+
+This build allows up to eight desks and 20 waiting patients per desk
+where space permits. Each receptionist has skill 0.5. Patients are
+added manually. WAITING and VISITS count reception patients across
+all desks. The earlier direct GP admission controls remain available
+in a free office. Patients leave the simulation at the office exit.
 
 ## Build 12a hardware results
 
@@ -49,9 +103,9 @@ and `GETUP.WAV`. For a clean installation copy the full `build/disc` folder.
 6. Try a rotated chair and a different door position. Check that the GP
    resumes the cabinet routine and Start allows editing between visits.
 
-The preview handles one selected visit at a time. The GP uses the CorsixTH
+Direct admission handles one selected visit at a time. The GP uses the CorsixTH
 skill formula with skill 0.5 and up to three extra desk cycles. The visit
-count covers all offices for the session. Reception queues, disease
+count covers all offices for the session. Disease
 simulation, payments and referrals are pending.
 
 ## Build 11d hardware results
@@ -108,7 +162,7 @@ custom levels. The Xbox editor uses level 1's layout separately from the
 campaign. It loads the supplied reputation.lua and endconditions.lua with
 a minimal Lua adapter, creates free-build goals and charges no money.
 The port does not yet implement furnishing outside GP offices, full hospital management,
-patient queues, autonomous room visits, disk saves, announcements or music.
+automatic arrivals, disk saves, announcements or music.
 
 The packer builds DOORS.BIN from retail animations 104, 182 and 184.
 The door test reserves the threshold for 39 frames at 15 FPS. Sound

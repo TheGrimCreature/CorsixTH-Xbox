@@ -44,7 +44,9 @@ int main() {
       // Patient banks: chair (north/east pairs), nod/talk, doors, walk and
       // idle.
       678, 680, 702, 704, 694, 696, 736, 744, 182, 184, 16, 18, 24, 26, 2824,
-      2826, 2814, 2818, 2832, 2834, 3002, 2994, 258, 260, 0, 2, 8, 10};
+      2826, 2814, 2818, 2832, 2834, 3002, 2994, 258, 260, 0, 2, 8, 10,
+      // Reception desk, receptionist idle and walk from staff_reception.lua.
+      2062, 2064, 3676, 3678, 3668, 3670};
   const int variants[5][6] = {{2, 4, 0, 0, 0, 0},
                               {4, 6, 0, 0, 0, 0},
                               {0, 0, 0, 0, 0, 2},

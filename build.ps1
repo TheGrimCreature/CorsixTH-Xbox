@@ -67,10 +67,10 @@ try {
         "-merge:.edata=.edataxb","-include:_automount_d_drive","-out:build\main.exe","build\viewer.obj","build\rnc.obj",
         "-libpath:$lib","libnxdk.lib","libnxdk_automount_d.lib","libnxdk_hal.lib","libpdclib.lib","libwinapi.lib",
         "libxboxrt.lib","libSDL2.lib","nxdk_usb.lib","libpbkit.lib","winmm.lib","$lib\xboxkrnl\libxboxkrnl.lib") + @($units | ForEach-Object {"build\lua\$_.o"}))
-    Invoke-Checked "$Sdk\tools\cxbe\cxbe.exe" @("-OUT:build\disc\default.xbe","-TITLE:CorsixTH Free Build 12a","build\main.exe")
-    New-Item -Force -ItemType Directory build\update12 | Out-Null
-    Copy-Item build\disc\default.xbe,build\disc\OFFICE.BIN,build\disc\SIT.WAV,build\disc\GETUP.WAV build\update12 -Force
-    New-Item -Force -ItemType Directory build\update12a | Out-Null
-    Copy-Item build\disc\default.xbe build\update12a -Force
+    Invoke-Checked "$Sdk\tools\cxbe\cxbe.exe" @("-OUT:build\disc\default.xbe","-TITLE:CorsixTH Free Build 13a","build\main.exe")
+    New-Item -Force -ItemType Directory build\update13 | Out-Null
+    Copy-Item build\disc\default.xbe,build\disc\OFFICE.BIN build\update13 -Force
+    New-Item -Force -ItemType Directory build\update13a | Out-Null
+    Copy-Item build\disc\default.xbe build\update13a -Force
     Invoke-Checked "$Sdk\tools\extract-xiso\build\extract-xiso.exe" @("-c","build\disc","$PSScriptRoot\build\CorsixTH.iso")
 } finally { Pop-Location }

@@ -86,11 +86,11 @@ struct Office {
 };
 struct OfficeArt {
   uint8_t bytes[2250001];
-  const uint8_t* frames[59][100];
-  int length[59];
+  const uint8_t* frames[65][100];
+  int length[65];
   bool load() {
     size_t n = readAsset(ROOT "OFFICE.BIN", bytes, sizeof bytes), offset = 0;
-    for (int k = 0; k < 59; k++) {
+    for (int k = 0; k < 65; k++) {
       if (offset >= n) return false;
       length[k] = bytes[offset++];
       if (!length[k] || length[k] > 100) return false;

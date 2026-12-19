@@ -3,12 +3,12 @@
 
 static void drawText(SDL_Surface* panel, int x, int y, const char* line,
                      Uint32 color) {
-  static const char alphabet[] = "0123456789.CFPSDRAWOYHETLMUIVKNBXGZ";
+  static const char alphabet[] = "0123456789.CFPSDRAWOYHETLMUIVKNBXGZQ";
   static const unsigned glyph[] = {
       075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757,
       075717, 000002, 074447, 074644, 075744, 074717, 065556, 065665, 025755,
       055577, 075557, 055222, 055755, 074647, 072222, 044447, 057755, 055557,
-      072227, 055552, 055655, 057775, 065656, 055255, 074557, 071247};
+      072227, 055552, 055655, 057775, 065656, 055255, 074557, 071247, 025573};
   static_assert(sizeof alphabet - 1 == sizeof glyph / sizeof *glyph);
   for (int i = 0; line[i]; ++i) {
     const char* code = strchr(alphabet, line[i]);

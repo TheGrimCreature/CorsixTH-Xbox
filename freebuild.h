@@ -1,6 +1,6 @@
 #pragma once
-#include "consultation.h"
 #include "people.h"
+#include "reception.h"
 
 // Room minimums and floor IDs follow Lua/rooms/{gp,pharmacy,ward}.lua.
 // Wall sprites follow Lua/walls/white.lua. The retail level stays immutable.
@@ -48,6 +48,7 @@ struct FreeBuild {
   int furnish = -1, choice = 0, rotation = 0;
   GPCycle staff[256];
   Consultation consult;
+  Reception reception;
   // Route within the office view so the entire walk stays on screen.
   struct Hall {
     enum Mode { Idle, Placing, Arriving, Inside, Leaving };
@@ -83,7 +84,9 @@ struct FreeBuild {
     auto r = rooms[furnish];
     int goal = edge(r, r.door).outside;
     hall.length = 0;
-    if (!corridor(hall.cursor) || People::cell(hall.cursor)[1]) return;
+    if (!corridor(hall.cursor) || reception.occupied(hall.cursor) ||
+        People::cell(hall.cursor)[1])
+      return;
     static Uint16 parent[16384];
     memset(parent, 0xff, sizeof parent);
     int head = 0, tail = 1;
@@ -95,7 +98,8 @@ struct FreeBuild {
       for (int d : directions) {
         int n = t + d;
         if (n < 0 || n >= 16384 || parent[n] != 65535 || !hall.visible(n) ||
-            !corridor(n) || People::cell(n)[1] || !canStep(t, n))
+            reception.occupied(n) || !corridor(n) || People::cell(n)[1] ||
+            !canStep(t, n))
           continue;
         if (tail >= 512) return;
         hall.path[tail++] = n;
@@ -115,7 +119,7 @@ struct FreeBuild {
     return t == e.tile() && layer == e.layer();
   }
   bool tickOffices(int dt) {
-    bool redraw = false;
+    bool redraw = reception.tick(*this, dt);
     for (int i = 0; i < count; i++) {
       auto& gp = staff[i];
       if (gp.stage < 0) continue;
@@ -129,7 +133,15 @@ struct FreeBuild {
           hall.mode = hall.mode == Hall::Arriving ? Hall::Inside : Hall::Idle;
         redraw = true;
       }
-      gp.tick(offices[i], r.size, dt, visiting);
+      auto& trip = reception.trips[i];
+      bool automatic = trip.active() && !trip.moving();
+      gp.tick(offices[i], r.size, dt, visiting || automatic);
+      if (automatic) {
+        trip.visit.audible = gp.audible;
+        trip.visit.tick(offices[i], r.size, gp, dt);
+        if (!trip.active()) ++reception.finished;
+        redraw |= gp.audible;
+      }
       if (visiting) {
         consult.tick(offices[i], r.size, gp, dt);
         if (hall.mode == Hall::Inside &&
@@ -166,7 +178,7 @@ struct FreeBuild {
   }
   void enterOffice() {
     int i = selected();
-    if (i < 0 || rooms[i].type) return;
+    if (i < 0 || rooms[i].type || reception.trips[i].active()) return;
     furnish = i;
     choice = rotation = 0;
     repeatX = repeatY = 0;
@@ -259,9 +271,11 @@ struct FreeBuild {
   void paintOffice(SDL_Surface* dst, SDL_Rect clip, int t, int px,
                    int py) const {
     hall.paint(consult, dst, clip, t, px, py);
+    reception.paint(dst, clip, t, px, py);
     int i = owner[t] - 1;
     if (i < 0) return;
     const auto& o = offices[i];
+    const auto& guest = i == furnish ? consult : reception.trips[i].visit;
     auto r = rooms[i];
     int p = local(r, t % 128, t / 128);
     auto& gp = staff[i];
@@ -285,9 +299,9 @@ struct FreeBuild {
         dx = a.dir < 2 ? -32 : a.dir == 2 ? 64 : 32;
         dy = a.dir == 2 ? 32 : 16;
       }
-      if (i == furnish && k == 2 && consult.seated()) {
-        id = consult.anim;
-        f = consult.frame;
+      if (k == 2 && guest.seated()) {
+        id = guest.anim;
+        f = guest.frame;
       }
       if (running) {
         if (k == 4) {
@@ -302,16 +316,25 @@ struct FreeBuild {
         } else if (!gp.walking() && k == (gp.stage == 1 ? 1 : 0)) {
           id = gp.anim;
           f = gp.frame;
-          if (k == 1 && (a.dir == 0 || a.dir == 3)) {
-            anchor = Office::use(k, a);
+          if (k == 1) {
+            int use = Office::use(k, a);
+            int origin = (a.dir == 0 || a.dir == 3) ? use : a.pos;
+            anchor = origin;
+            // East/west use sprites span two tiles. On the last row the
+            // south wall is drawn between those tiles in diagonal order.
+            // Sort at the earlier tile, keeping the retail pixel origin.
+            if (a.pos / 8 == r.size - 1 && (a.dir == 1 || a.dir == 3)) {
+              anchor = SDL_min(a.pos, use);
+              dx = 32 * (origin - anchor);
+              dy = 16 * (origin - anchor);
+            }
           }
         }
       }
       if (p == anchor)
         officeArt.paint(dst, clip, px + dx, py + dy, id, f, flip, ghost);
     }
-    if (i == furnish && consult.walking() && p == consult.tile)
-      consult.paintWalk(dst, clip, px, py);
+    if (guest.walking() && p == guest.tile) guest.paintWalk(dst, clip, px, py);
   }
   void officeHUD() const {
     auto& gp = staff[furnish];
@@ -426,7 +449,7 @@ struct FreeBuild {
   }
   bool visit() {
     int i = selected();
-    if (i < 0 || busy >= 0) return false;
+    if (i < 0 || busy >= 0 || reception.trips[i].active()) return false;
     crossing = edge(rooms[i], rooms[i].door);
     if (!canStep(crossing.outside, crossing.inside)) return false;
     busy = crossing.tile();
@@ -452,10 +475,14 @@ struct FreeBuild {
   void paintDoor(SDL_Surface* target, SDL_Rect clip, int tile, int px, int py,
                  bool mirror) const {
     bool patient = patientDoor(tile, mirror ? 2 : 1);
-    if (patient && (consult.state == Consultation::Entering ||
-                    consult.state == Consultation::Leaving)) {
-      officeArt.paint(target, clip, px, py, consult.anim, consult.frame,
-                      mirror != consult.flippedDoor());
+    int i =
+        owner[tile] ? owner[tile] - 1 : owner[tile - (mirror ? 1 : 128)] - 1;
+    auto& guest = patient || i < 0 ? consult : reception.trips[i].visit;
+    patient |= i >= 0 && !reception.trips[i].moving() && guest.atDoor();
+    if (patient && (guest.state == Consultation::Entering ||
+                    guest.state == Consultation::Leaving)) {
+      officeArt.paint(target, clip, px, py, guest.anim, guest.frame,
+                      mirror != guest.flippedDoor());
       return;
     }
     auto blit = [&](const uint8_t* pixels, int w, int h, int left, int top,
@@ -479,10 +506,10 @@ struct FreeBuild {
     };
     int frame = 0;
     int step = sequence(phase);
-    if (patient && consult.reverse)
+    if (patient && guest.reverse)
       officeArt.paint(
           target, clip, px + (mirror ? -32 : 32), py - 16,
-          consult.bank() + 12 + (consult.state == Consultation::Waiting), 0,
+          guest.bank() + 12 + (guest.state == Consultation::Waiting), 0,
           !mirror);
     if (tile == busy && mirror == (crossing.layer() == 2)) {
       // CorsixTH walk.lua uses the leaving sequence for north and the
@@ -493,11 +520,10 @@ struct FreeBuild {
         blit(people.art + 13 * People::frameSize, 64, 80, px, py - 68, true);
     }
     blit(doors + frame * frameBytes, 144, 104, px - 72, py - 64, frame >= 13);
-    if (patient && !consult.reverse)
-      officeArt.paint(
-          target, clip, px, py,
-          consult.bank() + 12 + (consult.state == Consultation::Depart), 0,
-          mirror);
+    if (patient && !guest.reverse)
+      officeArt.paint(target, clip, px, py,
+                      guest.bank() + 12 + (guest.state == Consultation::Depart),
+                      0, mirror);
     if (tile == busy && mirror == (crossing.layer() == 2) && !frame &&
         visitor == tile)
       blit(people.art + (step < 4 ? 12 : 13) * People::frameSize, 64, 80,
@@ -523,10 +549,11 @@ struct FreeBuild {
   }
   bool corridor(int t) const {
     auto c = People::cell(t);
-    return !(c[5] & 1) && !(c[7] & 16) && !tiles[t][0];
+    return !(c[5] & 1) && !(c[7] & 16) && !tiles[t][0] && !reception.centres[t];
   }
   bool usable(Edge e) const {
-    return corridor(e.outside) && !People::cell(e.outside)[1] &&
+    return !reception.occupied(e.outside) && corridor(e.outside) &&
+           !People::cell(e.outside)[1] &&
            People::linked(e.inside, e.outside - e.inside);
   }
   int pickDoor(Room r) const {
@@ -547,7 +574,8 @@ struct FreeBuild {
       for (int i = 0; i < r.size; ++i) {
         int t = (r.y + j) * 128 + r.x + i;
         auto c = People::cell(t);
-        if (!corridor(t) || (c[5] & 2) || c[1]) return false;
+        if (reception.occupied(t) || !corridor(t) || (c[5] & 2) || c[1])
+          return false;
         for (int d : dirs) {
           int next = t + d;
           bool linked = People::linked(t, d);
@@ -563,7 +591,7 @@ struct FreeBuild {
       }
     for (int i = 0; i < count; ++i)
       if (contains(r, edge(rooms[i], rooms[i].door).outside)) return false;
-    if (!length || pickDoor(r) < 0) return false;
+    if (!length || (r.size > 1 && pickDoor(r) < 0)) return false;
     // A room can replace floor only if every remaining approach that was
     // connected through that floor can still reach every other approach.
     static uint8_t seen[16384];
@@ -644,10 +672,16 @@ struct FreeBuild {
   }
   bool remove() {
     int index = selected();
-    if (index < 0 || busy >= 0) return false;
+    if (index < 0 || busy >= 0 || reception.trips[index].active()) return false;
     rooms[index] = rooms[--count];
     offices[index] = offices[count];
     staff[index] = staff[count];
+    if (index != count) {
+      reception.trips[index] = reception.trips[count];
+      for (auto& id : reception.traffic)
+        if (id == count + 1) id = index + 1;
+    }
+    reception.trips[count] = Reception::Trip{};
     rebuild();
     return true;
   }
@@ -733,6 +767,10 @@ struct FreeBuild {
     return true;
   }
   void draw() const {
+    if (reception.editing) {
+      reception.draw(*this);
+      return;
+    }
     if (furnish >= 0) {
       officeHUD();
       return;
@@ -773,6 +811,14 @@ struct FreeBuild {
     char line[42];
     SDL_snprintf(line, sizeof line, "ROOMS %d", count);
     drawText(screen, 458, 36, line, white);
+    if (index >= 0 && reception.trips[index].active()) {
+      const auto& trip = reception.trips[index];
+      drawText(screen, 46, 402, "GP OFFICE", white);
+      drawText(screen, 266, 402,
+               trip.moving() ? "PATIENT ON WAY" : trip.visit.label(), green);
+      drawText(screen, 46, 428, "L3 RECEPTION   B TITLE", white);
+      return;
+    }
     if (edit >= 0) {
       auto e = edge(r, slot);
       bool window = r.windows & (1u << slot), door = r.door == slot;
@@ -818,7 +864,7 @@ struct FreeBuild {
     drawText(screen, 46, 428,
              index >= 0 && !r.type ? "Y FURNISH  BLACK WALLS  WHITE REMOVE"
              : index >= 0          ? "BLACK WALLS   WHITE REMOVE   B TITLE"
-                                   : "X  TYPE     Y  SIZE     B  TITLE",
+                                   : "X TYPE   Y SIZE   L3 RECEPTION   B TITLE",
              white);
   }
 };

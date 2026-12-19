@@ -22,7 +22,7 @@ struct Consultation {
   int patient = 0, tile = 0, next = 0, entry = 0, units = 0, frame = 0,
       anim = 0;
   int completed = 0, retries = 0;
-  bool reverse = false;
+  bool reverse = false, audible = true;
   int bank() const { return 31 + patient * 14; }
   bool active() const { return state != Ready; }
   bool seated() const { return state >= Sit && state <= Stand; }
@@ -36,6 +36,7 @@ struct Consultation {
   }
   bool flippedDoor() const { return (state == Entering) == reverse; }
   void cue() const {
+    if (!audible) return;
     int id = officeArt.frames[anim][frame][4];
     if (id == 17 || id == 18) doorAudio.play(id - 17);
     if (id == 31 || id == 32) doorAudio.play(id - 22);
