@@ -7,33 +7,68 @@ struct DoorAudio {
     Sint16* samples = nullptr;
     Uint32 count = 0;
     Uint32 position = 0, rate = 147;
-  } clips[20];
+  } clips[22];
   // Borrow sample buffers so repeated cues can ring out independently.
   Clip tails[16]{};
+  Clip click{};
+
   int oldest = 0;
   Uint32 pitchSeed = 0x8a317e11;
   SDL_AudioDeviceID device = 0;
 
   static void SDLCALL mix(void* context, Uint8* stream, int bytes) {
     auto& self = *static_cast<DoorAudio*>(context);
-    SDL_memset(stream, 0, bytes);
-    auto dst = reinterpret_cast<Sint16*>(stream);
-    // At 15 FPS the exit close overlaps the tail of the opening clip.
-    auto blend = [&](Clip& clip) {
-      for (int i = 0; i < bytes / 4 && clip.position < clip.count * 320; ++i) {
-        Uint32 n = clip.position / 320, fraction = clip.position % 320;
-        int a = clip.samples[n],
-            b = clip.samples[SDL_min(n + 1, clip.count - 1)];
-        int sum = dst[i * 2] + a + ((b - a) * int(fraction)) / 320;
-        dst[i * 2] = dst[i * 2 + 1] =
-            Sint16(SDL_max(-32768, SDL_min(sum, 32767)));
-        clip.position += clip.rate;
-      }
+    if (!stream || bytes <= 0) return;
+    Clip* voices[39];
+    int active = 0;
+    auto collect = [&](Clip& c) {
+      if (c.samples && c.count && c.rate && c.position / 320 < c.count)
+        voices[active++] = &c;
     };
-    for (auto& clip : self.clips) blend(clip);
-    for (auto& tail : self.tails) blend(tail);
+    for (auto& c : self.clips) collect(c);
+    for (auto& c : self.tails) collect(c);
+    collect(self.click);
+    // Same silence path as Build 14. No reads from the DMA buffer.
+    if (!active) {
+      SDL_memset(stream, 0, bytes);
+      return;
+    }
+    auto dst = reinterpret_cast<Sint16*>(stream);
+    for (int i = 0; i < bytes / 4; ++i) {
+      int sum = 0;
+      for (int j = 0; j < active; ++j) {
+        auto& c = *voices[j];
+        Uint32 n = c.position / 320;
+        if (n >= c.count) continue;
+        int a = c.samples[n], b = n + 1 < c.count ? c.samples[n + 1] : a;
+        sum += a + ((b - a) * int(c.position % 320)) / 320;
+        c.position += c.rate;
+      }
+      // A quiet tail must not turn down an unrelated cue. Keep unity gain
+      // through 75% of full scale, then compress only the combined peaks.
+      int magnitude = sum < 0 ? -sum : sum;
+      if (magnitude > 24576) {
+        int limited = 32767 - (8191 * 8191) / (magnitude - 24576 + 8191);
+        sum = sum < 0 ? -limited : limited;
+      }
+      Sint16 value = Sint16(sum);
+      dst[2 * i] = dst[2 * i + 1] = value;
+    }
+    if (bytes % 4) SDL_memset(stream + bytes - bytes % 4, 0, bytes % 4);
+  }
+  // UI feedback never queues tails or interrupts a treatment sound.
+  void menuClick(bool stop = false) {
+    if (device) SDL_LockAudioDevice(device);
+    if (stop)
+      click = {};
+    else if (click.position >= click.count * 320) {
+      click = clips[11];
+      click.position = 0;
+    }
+    if (device) SDL_UnlockAudioDevice(device);
   }
   bool load() {
+    close();
     const char* paths[] = {
         ROOT "DOOROPE3.WAV", ROOT "DOORCLO2.WAV", ROOT "OCABSHRT.WAV",
         ROOT "CCABSHRT.WAV", ROOT "SQUEAK1.WAV",  ROOT "TYPING.WAV",
@@ -41,25 +76,43 @@ struct DoorAudio {
         ROOT "SIT.WAV",      ROOT "GETUP.WAV",    ROOT "SCLICK.WAV",
         ROOT "POUR.WAV",     ROOT "PHCABO.WAV",   ROOT "PHCABCL.WAV",
         ROOT "PHTAP.WAV",    ROOT "SWALLOW.WAV",  ROOT "POP.WAV",
-        ROOT "GETHEAD.WAV",  ROOT "HEADFILL.WAV"};
-    for (int i = 0; i < 20; ++i) {
+        ROOT "GETHEAD.WAV",  ROOT "HEADFILL.WAV", ROOT "COINSLT2.WAV",
+        ROOT "CANDROP.WAV"};
+    for (int i = 0; i < 22; ++i) {
       size_t size = readAsset(paths[i], packed, sizeof packed);
-      if (!size) return false;
+      if (!size) {
+        close();
+        return false;
+      }
       SDL_AudioSpec format{};
       Uint8* buffer = nullptr;
       Uint32 bytes = 0;
       auto src = SDL_RWFromConstMem(packed, int(size));
-      if (!src || !SDL_LoadWAV_RW(src, 1, &format, &buffer, &bytes))
+      if (!src || !SDL_LoadWAV_RW(src, 1, &format, &buffer, &bytes)) {
+        close();
         return false;
+      }
+      if (!buffer || format.freq != 22050 || format.channels != 1 ||
+          format.format != AUDIO_S16LSB || bytes < 4 || bytes % 2 ||
+          bytes / 2 > (0xffffffffu - 320) / 320) {
+        if (buffer) SDL_FreeWAV(buffer);
+        close();
+        return false;
+      }
       clips[i] = {reinterpret_cast<Sint16*>(buffer), bytes / 2,
                   (bytes / 2) * 320};
-      if (format.freq != 22050 || format.channels != 1 ||
-          format.format != AUDIO_S16LSB || bytes < 4)
-        return false;
     }
     return true;
   }
+  void silence() {
+    for (auto& c : clips) c.position = c.count * 320;
+    for (auto& tail : tails) tail = {};
+    click = {};
+    oldest = 0;
+  }
   bool start() {
+    if (device) return true;
+    silence();
     if (SDL_InitSubSystem(SDL_INIT_AUDIO)) return false;
     SDL_AudioSpec spec{};
     spec.freq = 48000;
@@ -79,7 +132,7 @@ struct DoorAudio {
     play(sound);
   }
   void play(int sound) {
-    if (sound < 0) return;
+    if (sound < 0 || sound >= 22) return;
     if (device) SDL_LockAudioDevice(device);
     auto& clip = clips[sound];
     if (clip.position < clip.count * 320) {
@@ -109,8 +162,12 @@ struct DoorAudio {
   }
   void close() {
     if (device) SDL_CloseAudioDevice(device);
-    for (auto& c : clips)
+    device = 0;
+    silence();
+    for (auto& c : clips) {
       if (c.samples) SDL_FreeWAV(reinterpret_cast<Uint8*>(c.samples));
+      c = {};
+    }
   }
 };
 static DoorAudio doorAudio;

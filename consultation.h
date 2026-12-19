@@ -26,7 +26,13 @@ struct Consultation {
   bool enlarged = false;
   int bank() const { return enlarged ? 84 : 31 + patient * 14; }
   bool active() const { return state != Ready; }
-  bool talking() const { return state == Seated && anim == bank() + 7; }
+  int rearNod() const { return 258 + (enlarged ? 4 : 2 * patient); }
+  bool talking() const {
+    return state == Seated && (anim == bank() + 7 || anim == rearNod() + 1);
+  }
+  bool nodding() const {
+    return state == Seated && (anim == bank() + 6 || anim == rearNod());
+  }
   int exchange = 0;
   bool seated() const { return state >= Sit && state <= Stand; }
   bool walking() const {
@@ -44,7 +50,7 @@ struct Consultation {
     if (id == 17 || id == 18) doorAudio.play(id - 17);
     if (id == 31 || id == 32) doorAudio.play(id - 22);
   }
-  bool admit(const Office& o, int size, int threshold, bool backwards,
+  bool admit(const Office& o, RoomSize size, int threshold, bool backwards,
              const GPCycle& gp) {
     if (active() || gp.stage < 0 || !o.ready() || !o.valid(size, threshold))
       return false;
@@ -55,7 +61,7 @@ struct Consultation {
     return true;
   }
   void cancel() { state = Ready; }
-  void begin(Phase phase, const Office& o, int size, GPCycle& gp) {
+  void begin(Phase phase, const Office& o, RoomSize size, GPCycle& gp) {
     state = phase;
     frame = 0;
     auto chair = o.items[2];
@@ -96,12 +102,10 @@ struct Consultation {
         // 16:3:1.
         // Give each visible consultation one spoken exchange and a nod,
         // then return to the chair.lua weighting for subsequent loops.
-        int roll = !east           ? 0
-                   : exchange == 0 ? 19
-                   : exchange == 1 ? 16
-                                   : gp.randomBelow(20);
+        int roll = exchange == 0 ? 19 : exchange == 1 ? 16 : gp.randomBelow(20);
         ++exchange;
-        anim = bank() + (roll < 16 ? 2 + east : roll < 19 ? 6 : 7);
+        anim = roll < 16 ? bank() + 2 + east
+                         : (east ? bank() + 6 : rearNod()) + (roll >= 19);
         break;
       }
       case Depart:
@@ -114,7 +118,7 @@ struct Consultation {
     else
       cue();
   }
-  void tick(const Office& o, int size, GPCycle& gp, int dt) {
+  void tick(const Office& o, RoomSize size, GPCycle& gp, int dt) {
     if (!active()) return;
     if (state == Waiting) {
       if (gp.stage == 4) begin(Entering, o, size, gp);
@@ -156,7 +160,7 @@ struct Consultation {
         case Seated:
           // gp.lua gives a skill-0.5 GP an 85% chance per desk cycle,
           // allowing up to three extra cycles before discharging the patient.
-          if (gp.loops >= gp.deskLoops) {
+          if (exchange >= 2 && gp.loops >= gp.deskLoops) {
             if (retries >= 3 || gp.randomBelow(100) < 85) {
               begin(Stand, o, size, gp);
               break;

@@ -2,11 +2,30 @@
 #include "people.h"
 // Each office uses local tile numbers with stride 8. A desk is selected
 // at its central tile, one diagonal behind the retail animation origin.
+struct RoomSize {
+  int w, h;
+  constexpr RoomSize(int side = 0) : w(side), h(side) {}
+  constexpr RoomSize(int width, int height) : w(width), h(height) {}
+  int slots() const { return 2 * (w + h - 4); }
+};
 struct Office {
   struct Item {
     int pos = -1, dir = 0;
   };
   Item items[5];  // desk, filing cabinet, chair, plant, doctor (dir = profile)
+  // Additional plants occupy whole cells and participate in routing.
+  struct Plants {
+    Uint8 rows[8]{};
+    bool has(int p) const {
+      return p >= 0 && p < 64 && (rows[p / 8] & (1u << (p % 8)));
+    }
+    void set(int p, bool on) {
+      if (on)
+        rows[p / 8] |= 1u << (p % 8);
+      else
+        rows[p / 8] &= ~(1u << (p % 8));
+    }
+  } plants;
   // CorsixTH mirrors north for west and east for south.
   static bool eastArt(int dir) { return dir == 1 || dir == 2; }
   static int step(int d) {
@@ -27,6 +46,7 @@ struct Office {
     return a.pos + (k == 0 ? offsets[a.dir][n] : 0);
   }
   int at(int t) const {
+    if (plants.has(t)) return 3;
     for (int k = 4; k >= 0; k--)
       if (items[k].pos >= 0)
         for (int n = 0; n < (k ? 1 : 3); n++)
@@ -36,19 +56,25 @@ struct Office {
   bool ready() const {
     return items[0].pos >= 0 && items[1].pos >= 0 && items[2].pos >= 0;
   }
-  static bool inside(int t, int size) {
-    return t >= 0 && t / 8 < size && t % 8 < size;
+  static bool inside(int t, RoomSize size) {
+    return t >= 0 && t / 8 < size.h && t % 8 < size.w;
   }
   // Flood from the threshold for validation, or from a target for walking.
-  bool routes(int size, int start, int* parent) const {
+  bool routes(RoomSize size, int start, int* parent) const {
     for (int i = 0; i < 64; i++) parent[i] = -1;
-    int freeCount = size * size;
+    int freeCount = size.w * size.h;
+    for (int p = 0; p < 64; ++p)
+      if (plants.has(p)) {
+        parent[p] = -2;
+        --freeCount;
+      }
     for (int k = 0; k < 4; k++) {
       auto a = items[k];
       if (a.pos < 0) continue;
       for (int n = 0; n < (k ? 1 : 3); n++) {
         int t = solid(k, a, n);
-        if (!inside(t, size) || parent[t] != -1) return false;
+        if (abs(t % 8 - a.pos % 8) > 1 || !inside(t, size) || parent[t] != -1)
+          return false;
         parent[t] = -2;
         --freeCount;
       }
@@ -60,24 +86,26 @@ struct Office {
       int t = q[head++];
       for (int d = 0; d < 4; d++) {
         int u = t + step(d);
-        if (!inside(u, size) || parent[u] != -1) continue;
+        if (abs(u % 8 - t % 8) > 1 || !inside(u, size) || parent[u] != -1)
+          continue;
         parent[u] = t;
         q[tail++] = u;
       }
     }
     return tail == freeCount;
   }
-  bool valid(int size, int entry) const {
+  bool valid(RoomSize size, int entry) const {
     int path[64];
     if (!routes(size, entry, path)) return false;
     auto clear = [&](int p) { return inside(p, size) && path[p] >= 0; };
     for (int i = 0; i < 3; i++) {
       auto a = items[i];
       if (a.pos < 0) continue;
-      if (!clear(use(i, a))) return false;
+      if (abs(use(i, a) % 8 - a.pos % 8) > 1 || !clear(use(i, a))) return false;
       if (i == 0) {
         const int side[] = {1, -7, 7, 8};
-        if (!inside(a.pos + side[a.dir], size) || !clear(finish(a)))
+        if (abs((a.pos + side[a.dir]) % 8 - a.pos % 8) > 1 ||
+            !inside(a.pos + side[a.dir], size) || !clear(finish(a)))
           return false;
       }
     }
@@ -85,12 +113,12 @@ struct Office {
   }
 };
 struct OfficeArt {
-  uint8_t bytes[5600001];
-  const uint8_t* frames[226][100];
-  int length[226];
+  uint8_t bytes[6400001];
+  const uint8_t* frames[264][100];
+  int length[264];
   bool load() {
     size_t n = readAsset(ROOT "OFFICE.BIN", bytes, sizeof bytes), offset = 0;
-    for (int k = 0; k < 226; k++) {
+    for (int k = 0; k < 264; k++) {
       if (offset >= n) return false;
       length[k] = bytes[offset++];
       if (!length[k] || length[k] > 100) return false;
@@ -151,7 +179,7 @@ struct GPCycle {
                    : sound == 9  ? 5
                                  : -1);
   }
-  void prepare(const Office& o, int size) {
+  void prepare(const Office& o, RoomSize size) {
     frame = 0;
     while (stage < 6) {
       if (walking()) {
@@ -177,7 +205,7 @@ struct GPCycle {
     }
     stage = -1;
   }
-  void start(const Office& o, int size) {
+  void start(const Office& o, RoomSize size) {
     if (!o.ready() || o.items[4].pos < 0) return;
     tile = o.items[4].pos;
     profile = o.items[4].dir;
@@ -207,7 +235,7 @@ struct GPCycle {
     anim = 98 + profile * 4 + east + 2 * speaking;
     frame = (conversation / 2000) % officeArt.length[anim];
   }
-  void tick(const Office& o, int size, int dt, bool keepSeated = false) {
+  void tick(const Office& o, RoomSize size, int dt, bool keepSeated = false) {
     if (consulting) {
       consulting = false;
       prepare(o, size);

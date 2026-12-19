@@ -10,7 +10,7 @@ try {
     $rnc="vendor\corsixth\rnc"
     $lua="vendor\lua-5.4.8\src"
     if (!(Test-Path '..\game_files\LEVELS\LEVEL.L12')) {
-        throw "Build 14 requires all 12 levels. Check the game_files folder beside the repository. See README.md."
+        throw "Build 15 requires all 12 levels. Check the game_files folder beside the repository. See README.md."
     }
     $units=@(Get-ChildItem "$lua\*.c" -Exclude lua.c,luac.c,linit.c,loadlib.c,liolib.c,loslib.c,ldblib.c | ForEach-Object BaseName)
     New-Item -Force -ItemType Directory build,build\disc | Out-Null
@@ -30,7 +30,7 @@ try {
     $archive=[IO.File]::ReadAllBytes((Resolve-Path '..\game_files\SOUND\DATA\SOUND-0.DAT'))
     $header=[BitConverter]::ToUInt32($archive,$archive.Length-4)
     $table=[BitConverter]::ToUInt32($archive,$header+50)
-    $sounds=@{17='DOOROPE3.WAV';18='DOORCLO2.WAV';19='OCABSHRT.WAV';20='CCABSHRT.WAV';22='SQUEAK1.WAV';9='TYPING.WAV';7='PLAC_ST2.WAV';70='PLACE_R.WAV';25='SCRATCH.WAV';31='SIT.WAV';32='GETUP.WAV';21='SCLICK.WAV';26='POUR.WAV';27='PHCABO.WAV';28='PHCABCL.WAV';29='PHTAP.WAV';33='SWALLOW.WAV';51='POP.WAV';55='GETHEAD.WAV';56='HEADFILL.WAV'}
+    $sounds=@{17='DOOROPE3.WAV';18='DOORCLO2.WAV';19='OCABSHRT.WAV';20='CCABSHRT.WAV';22='SQUEAK1.WAV';9='TYPING.WAV';7='PLAC_ST2.WAV';70='PLACE_R.WAV';25='SCRATCH.WAV';31='SIT.WAV';32='GETUP.WAV';21='SCLICK.WAV';26='POUR.WAV';27='PHCABO.WAV';28='PHCABCL.WAV';29='PHTAP.WAV';33='SWALLOW.WAV';51='POP.WAV';55='GETHEAD.WAV';56='HEADFILL.WAV';38='COINSLT2.WAV';39='CANDROP.WAV'}
     foreach ($index in $sounds.Keys) {
         $entry=$table+32*$index
         $name=[Text.Encoding]::ASCII.GetString($archive,$entry,16).Split([char]0)[0]
@@ -63,19 +63,21 @@ try {
     } finally { Pop-Location }
     Invoke-Checked "$LLVM\clang.exe" ($flags + @("$rnc\rnc.cpp","-o","build\rnc.obj"))
     Invoke-Checked "$LLVM\clang.exe" ($flags + @("viewer.cpp","-o","build\viewer.obj"))
+    # Override the archive's audio.obj locally without modifying NXDK.
+    Invoke-Checked "$LLVM\clang.exe" ($cflags + @("-std=c11","-O0","-include","audio_alignment.h","$lib\hal\audio.c","-o","build\audio.obj"))
     Invoke-Checked "$LLVM\lld-link.exe" (@("-subsystem:windows","-fixed","-base:0x00010000","-stack:262144",
-        "-merge:.edata=.edataxb","-include:_automount_d_drive","-out:build\main.exe","build\viewer.obj","build\rnc.obj",
+        "-merge:.edata=.edataxb","-include:_automount_d_drive","-out:build\main.exe","-map:build\main.map","build\audio.obj","build\viewer.obj","build\rnc.obj",
         "-libpath:$lib","libnxdk.lib","libnxdk_automount_d.lib","libnxdk_hal.lib","libpdclib.lib","libwinapi.lib",
         "libxboxrt.lib","libSDL2.lib","nxdk_usb.lib","libpbkit.lib","winmm.lib","$lib\xboxkrnl\libxboxkrnl.lib") + @($units | ForEach-Object {"build\lua\$_.o"}))
-    Invoke-Checked "$Sdk\tools\cxbe\cxbe.exe" @("-OUT:build\disc\default.xbe","-TITLE:CorsixTH Free Build 14b","build\main.exe")
-    New-Item -Force -ItemType Directory build\update14 | Out-Null
-    Copy-Item build\disc\default.xbe,build\disc\OFFICE.BIN build\update14 -Force
-    foreach ($id in 21,26,27,28,29,33,51,55,56) {
-        Copy-Item "build\disc\$($sounds[$id])" build\update14 -Force
-    }
-    New-Item -Force -ItemType Directory build\update14a | Out-Null
-    Copy-Item build\disc\default.xbe,build\disc\OFFICE.BIN build\update14a -Force
-    New-Item -Force -ItemType Directory build\update14b | Out-Null
-    Copy-Item build\disc\default.xbe build\update14b -Force
+    $symbol = Select-String -Path build\main.map -Pattern '\s_ac97Device\s+([0-9a-fA-F]+)\s'
+    if (!$symbol -or $symbol.Count -ne 1) { throw "Missing or ambiguous AC97 device symbol" }
+    $address = [Convert]::ToUInt32($symbol.Matches[0].Groups[1].Value,16)
+    if ($address % 4096) { throw "AC97 descriptor table must be page aligned" }
+    Write-Output ("AC97 descriptor table verified at 0x{0:X8}" -f $address)
+    Invoke-Checked "$Sdk\tools\cxbe\cxbe.exe" @("-OUT:build\disc\default.xbe","-TITLE:CorsixTH Free Build 15d","build\main.exe")
+    New-Item -Force -ItemType Directory build\update15 | Out-Null
+    Copy-Item build\disc\default.xbe,build\disc\OFFICE.BIN,build\disc\COINSLT2.WAV,build\disc\CANDROP.WAV build\update15 -Force
+    New-Item -Force -ItemType Directory build\update15d | Out-Null
+    Copy-Item build\disc\default.xbe,build\disc\OFFICE.BIN build\update15d -Force
     Invoke-Checked "$Sdk\tools\extract-xiso\build\extract-xiso.exe" @("-c","build\disc","$PSScriptRoot\build\CorsixTH.iso")
 } finally { Pop-Location }

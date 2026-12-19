@@ -54,14 +54,22 @@ int main() {
       710, 712, 726, 728, 710, 712, 726, 728,
       // bench.lua idle, male, female and Bloaty Head pairs.
       112, 114, 96, 98, 146, 148, 216, 218, 232, 234, 224, 226, 240, 242, 96,
-      98, 146, 148, 216, 218, 1206, 1208};
+      98, 146, 148, 216, 218, 1206, 1208,
+      // Radiators, vending machines and patient use in N/E/S/W order.
+      750, 752, 174, 176, 170, 172, 194, 196, 190, 192, 254, 256, 250, 252, 194,
+      196, 190, 192,
+      // North/west counterparts to chair.lua's east/south nod and talk.
+      // Append these after the UI banks so glyph IDs stay stable.
+      734, 742, 3000, 2992, 734, 742};
   const int variants[5][6] = {{2, 4, 0, 0, 0, 0},
                               {4, 6, 0, 0, 0, 0},
                               {0, 0, 0, 0, 0, 2},
                               {0, 0, 0, 0, 0, 2},
                               {0, 0, 0, 0, 0, 2}};
-  Bytes output, doors, office;
+  Bytes output, doors, mainArt, rearArt;
   for (int k = 0; k < int(sizeof(ids) / sizeof(ids[0])); k++) {
+    bool rear = k >= 169;
+    auto& office = rear ? rearArt : mainArt;
     bool item = k >= 23;
     bool door = k >= 20;
     int width = item   ? 192
@@ -80,7 +88,9 @@ int main() {
         if (e >= elements.size()) break;
         int layer = elements.at(e + 4) >> 4, variant = elements.at(e + 5);
         int actor =
-            k >= 149 ? 3
+            rear       ? int(k == 171 || k == 172)
+            : k >= 157 ? (k >= 161 && k < 165 ? 1 : 0)
+            : k >= 149 ? 3
             : k >= 88
                 ? (k == 92 || k == 95 || k == 97 || (k >= 137 && k <= 142) ? 1
                                                                            : 0)
@@ -91,7 +101,8 @@ int main() {
         bool secondDoctor = k >= 41 && k < 54 && k != 52;
         if (variant &&
             (layer >= 6 ||
-             variant != ((((k >= 143 && k < 149) || (k >= 107 && k < 121) ||
+             variant != (((k >= 173 || (k >= 165 && k < 169) ||
+                           (k >= 143 && k < 149) || (k >= 107 && k < 121) ||
                            (k >= 100 && k <= 104)) &&
                           layer == 0)
                              ? 12
@@ -162,6 +173,22 @@ int main() {
       }
       f = word(frames, f * 10 + 8);
     } while (++count < 100 && (k < 23 || k >= 30) && f != first);
+    // Some rear views in the CD data are static (728 is identical to
+    // 712). Give those poses a slight head dip without moving furniture.
+    if (count == 1 && (rear || k == 124 || k == 128)) {
+      Bytes pose(office.begin() + base + 1, office.end());
+      int w = pose[2], h = pose[3];
+      int depth = rear ? (k >= 173 ? 20 : 13) : 12;
+      int drop = rear && !(k % 2) ? 1 : 2;
+      for (int y = std::min(depth, h) - 1; y >= 0; --y)
+        for (int x = 0; x < w; ++x) {
+          int col = x + pose[0] - 96;
+          if (!rear && (col < -6 || col > 20)) continue;
+          pose[5 + y * w + x] = y < drop ? 255 : pose[5 + (y - drop) * w + x];
+        }
+      office.insert(office.end(), pose.begin(), pose.end());
+      ++count;
+    }
     if (item) office[base] = count;
     if (!item && count != (k == 21     ? 12
                            : k == 22   ? 10
@@ -170,8 +197,10 @@ int main() {
                                        : 1))
       throw std::runtime_error("unexpected animation length");
   }
+  auto& office = mainArt;
   // Append a single-frame bank for the pointer and each printable character.
-  auto sheet = [&](const char* data, const char* index, int first, int last) {
+  auto sheet = [&](const char* data, const char* index, int first, int last,
+                   bool complex = false) {
     auto raw = read(data), entries = read(index);
     for (int j = first; j <= last; j++) {
       unsigned off = dword(entries, j * 6);
@@ -187,7 +216,16 @@ int main() {
           full = false;
           continue;
         }
-        if (run >= 128)
+        if (complex && run >= 64) {
+          // PANEL02V uses th_gfx.cpp complex chunk encoding.
+          if ((run & 192) == 128)
+            pos += run - 128;
+          else {
+            int n = run == 255 ? raw.at(off++) : run - 60 - (run & 128) / 2;
+            auto c = raw.at(off++);
+            while (n--) glyph.at(pos++) = c;
+          }
+        } else if (run >= 128)
           pos += 256 - run;
         else
           while (run--) glyph.at(pos++) = raw.at(off++);
@@ -200,6 +238,9 @@ int main() {
         1);
   sheet("../game_files/QDATA/FONT01V.DAT", "../game_files/QDATA/FONT01V.TAB", 0,
         96);
+  sheet("../game_files/DATA/PANEL02V.DAT", "../game_files/DATA/PANEL02V.TAB", 1,
+        14, true);
+  office.insert(office.end(), rearArt.begin(), rearArt.end());
   auto out = fopen("build/disc/PEOPLE.BIN", "wb");
   if (!out || fwrite(output.data(), 1, output.size(), out) != output.size() ||
       fclose(out))

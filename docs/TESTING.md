@@ -1,4 +1,121 @@
-# CorsixTH on original Xbox - ToxiCity Free Build 14b
+# CorsixTH on original Xbox - ToxiCity Free Build 15d
+
+## Build 15d hardware result
+
+**Passed on an original Xbox.** During a ten-minute session with 52 patients,
+three doctors and one nurse, the tester observed no drop in frame rate or
+loss of stability.
+
+Patients still clip through objects and walls, especially along exterior
+room walls. The host walking tests did not catch this. Include patient
+movement along the corridor side of room walls in future render tests.
+Keep the current width and height picker for now and revisit resizing later.
+
+## Build 15d automatic audio startup
+
+After rebuilding, replace **both** `default.xbe` and `OFFICE.BIN` from `build/update15d` when updating from 15c.
+
+1. Boot at low volume. The title screen should be quiet with no audio prompt.
+   Press Back to check that the game exits cleanly.
+2. Relaunch and press X to enter ToxiCity. Check menu clicks, room placement,
+   and door sounds without enabling audio manually.
+3. Return to the title and press Back to exit again.
+
+Build 15c passed the manual audio startup and exit checks on an original
+Xbox. Audio remained stable for five minutes with two GP's offices, a
+Pharmacy and an Inflator Room.
+
+The NXDK AC97 driver locks two descriptor lists in memory and supplies
+their physical base addresses to the controller. In 15 through 15b the
+PCM list crossed a page boundary. The build now compiles the installed
+HAL audio source with a page-aligned device and checks the linker map.
+This does not change the installed SDK.
+
+## Build 15 hardware check
+
+From 14b copy all four files in `build/update15` into the existing game
+folder. Use `build/disc` for a clean install. Previous sections below
+describe the controls for older builds.
+
+1. Enter ToxiCity with X. Check the toolbar at 720×480 NTSC. From left
+   to right the money icon opens hospital management, the calendar shows
+   the date, and the four blue buttons open rooms, corridor objects,
+   wall visibility and reception. Hover with the syringe to see each action.
+2. In layout, Black opens management and X opens the room list.
+   Pick a type, change width with D-pad left/right and height with up/down.
+   Each side ranges from 4 to 8 tiles (6 to 8 for the Ward). Press A to
+   position, X to resize, A to build or B to cancel. Try 4 by 8 and 8 by 4.
+   Check that the footprint is opaque light blue on clear floor, red on
+   blocked tiles and red throughout if no door or safe route is possible.
+   Check that placing or cancelling clears the blueprint. White opens
+   the object picker for the tile under the syringe. Use D-pad up/down or
+   the right stick to highlight a row. A selects, B backs out.
+3. Point inside a GP office and press White. Check that the walls remain
+   solid. Select a required object, use X to rotate and A to place. The
+   picker returns after placement. Black reopens it while furnishing.
+   White removes a placed item in edit mode. Install one doctor, then
+   B to leave the office. Y toggles transparency during furniture
+   placement and layout. On-duty GP test controls retain Y for patient placement.
+4. In each empty treatment room press White. Choose the cabinet or
+   Inflator and place it on an interior tile with clear approach space.
+   Equipment uses the north orientation. Pick the Nurse for the Pharmacy
+   or Doctor for the Inflator Room separately. Try both placement orders
+   and check that incomplete rooms do not accept referrals. Select the
+   staff entry again and press White to unstaff an idle room.
+   Reopen the picker to add a plant or radiator. Position radiators along
+   a wall, away from doors. Ward functionality remains limited to a shell
+   and optional decorations.
+5. Press White over corridor floor to pick a reception desk, bench,
+   drinks machine, plant or radiator. Rotate drinks machines and radiators
+   with X. Desks and benches retain Y for rotation. White removes unused
+   objects while placing that object category. Press B to finish.
+6. At reception press A again on the desk to assign staff. Open the
+   hospital from Black to admit random patients. Closing stops new
+   automatic arrivals. Manual additions still work. Verify treatment
+   queues and departures, then watch the average needs indicators.
+7. To test thirst quickly, leave the GP unstaffed. Put a machine within
+   eight steps of the front of reception with clear space on its serving
+   side. Add patients, return to layout, press Start and select 10x needs
+   speed. Resume. Allow about a minute. Watch the lead patient leave
+   the line, hear the coin and can sounds, and check they return ahead
+   of the next patient. Repeat with a patient waiting for treatment.
+   The speed setting advances needs and dates only. Restore 1x after testing.
+8. Check the warmth trend near a radiator, the syringe hotspot, scrolling
+   smoothness and repeated use of the menus. Report missing or clipped
+   objects with their orientation. Confirm changing transparency does
+   not alter doors or routing.
+
+### Additional Build 15d checks
+
+- Compare each solid object preview with its final position after pressing A.
+  Rotate objects and try the Pharmacy cabinet against its back wall.
+- Watch patients and staff pass the four walls, doors and windows of each
+  working room. Check the Inflator doctor's return around the machine.
+- Face GP desks and patient chairs in all four directions. Check the
+  speaking and nodding exchange for both doctors and all patient types.
+  The CD supplies static rear poses for some directions. The packer adds
+  a small head dip to those poses.
+- Listen for volume changes during overlapping door, typing and treatment
+  sounds. Check that the end of a quiet sample does not change another
+  sound's volume.
+
+### Build 15 implementation scope
+
+The Xbox picker follows `dialogs/edit_room.lua` and
+`dialogs/furnish_corridor.lua` for required and optional items. It uses
+retail object thumbnails, FONT01V and the PANEL02V pieces identified in
+`dialogs/bottom_panel.lua`. The layout and toolbar actions are adapted
+for the controller and TV margins. There is no economy charge in Free Build.
+
+Patient updates follow the daily rules in `entities/humanoid.lua` and
+`entities/humanoids/patient.lua`. Heat uses the weighted-neighbour
+approach in `th_map.cpp` with seasonal temperatures from `world.lua`.
+A healthy plant adds a small happiness bonus within two tiles. Plant
+deterioration, maintenance and working toilets are deferred. Drinks are
+available to the head of each reception line and waiting treatment
+referrals. Each machine serves one patient at a time. The port reserves
+the return path to keep the queue position. See `build/picker15.bmp`
+and `build/drink15-0.bmp` through `build/drink15-3.bmp` for host renders.
 
 ## Build 14b hardware check
 

@@ -1,5 +1,7 @@
 #pragma once
 #include "clinic.h"
+#include "comfort.h"
+#include "refreshment.h"
 
 // ReceptionDesk uses the centre tile for the staffed desk and the two
 // opposite approach tiles for the patient and receptionist respectively.
@@ -9,7 +11,12 @@ struct Reception {
     const int d[] = {-128, 1, 128, -1};
     return d[dir];
   }
+  bool fastNeeds = false;
+  Comfort comfort;
+  Refreshment sodas[maxDesks + capacity]{};
+  Uint8 sodaAt[16384]{};
   struct Desk {
+    Needs needs[capacity];
     int tile = 0, dir = 0, count = 0, served = 0, elapsed = 0, shift = 0,
         staffWalk = 0;
     bool staffed = false, waiting = false, noSpace = false;
@@ -22,6 +29,7 @@ struct Reception {
   static constexpr int firstWait = 256 + maxDesks,
                        endWait = firstWait + capacity;
   struct Trip {
+    Needs needs;
     Consultation visit;
     int disease = 0, retry = 0, seatTime = 0;
     Uint32 order = 0;
@@ -112,10 +120,6 @@ struct Reception {
   void benchHUD(Map& m) const {
     int t = m.x + 128 * m.y;
     bool ok = !bench[t] && benchValid(m, t);
-    if (!bench[t])
-      officeArt.paint(screen, {0, 0, 640, 480}, 320 + People::worldX(t) - cx,
-                      240 + People::worldY(t) - cy,
-                      106 + Office::eastArt(facing), 0, facing >= 2, true);
     SDL_Rect box = {32, 390, 576, 64};
     SDL_FillRect(screen, &box, 0x102437);
     const char* names[] = {"NORTH", "EAST", "SOUTH", "WEST"};
@@ -142,7 +146,7 @@ struct Reception {
   Uint16 traffic[16384]{};
   int selected(int t) const { return int(centres[t]) - 1; }
   bool occupied(int t) const {
-    return reserved[t] || lineAt[t] || traffic[t] || standing[t];
+    return sodaAt[t] || reserved[t] || lineAt[t] || traffic[t] || standing[t];
   }
   int freeSlot() const {
     for (int i = 0; i < maxDesks; i++)
@@ -152,7 +156,7 @@ struct Reception {
   template <class Map>
   bool clear(const Map& m, int t) const {
     if (t < 129 || t >= 16384 - 129 || t % 128 < 1 || t % 128 > 126 ||
-        !m.corridor(t) || People::cell(t)[1] || occupied(t))
+        comfort.kind[t] || !m.corridor(t) || People::cell(t)[1] || occupied(t))
       return false;
     for (int i = 0; i < m.count; i++) {
       auto r = m.rooms[i];
@@ -222,12 +226,13 @@ struct Reception {
     }
     lineAt[t] = d.count + 1;
     d.line[d.count] = t;
+    d.needs[d.count] = comfort.fresh();
     d.illness[d.count] = disease;
     d.patients[d.count++] = sex;
     return true;
   }
   void undo(Desk& d) {
-    if (d.shift) return;
+    if (d.shift || sodas[&d - desks].machine) return;
     d.noSpace = false;
     if (approaching(d)) {
       auto& trip = inbound(d);
@@ -295,7 +300,7 @@ struct Reception {
     for (int i = 0; i < m.count; i++) {
       auto r = m.rooms[i];
       if (target == queueGoal && r.type == destination(disease) &&
-          m.clinics[i].origin) {
+          m.clinics[i].ready()) {
         // Leave the doorway clear for the patient coming out.
         int door = m.edge(r, r.door).outside;
         for (int k = 0; k < 4; k++) {
@@ -307,10 +312,10 @@ struct Reception {
         }
       }
       if (r.type != target || trips[i].active() || i == m.edit ||
-          i == m.furnish || m.busy == m.threshold(r))
+          i == m.furnish || i == m.placeRoom || m.busy == m.threshold(r))
         continue;
       if (target == 0 ? (m.staff[i].stage < 0 || !m.offices[i].ready())
-                      : (!m.clinics[i].origin || m.clinics[i].returning))
+                      : (!m.clinics[i].ready() || m.clinics[i].returning))
         continue;
       goals[m.edge(r, r.door).outside] = i + 1;
       available = true;
@@ -381,6 +386,11 @@ struct Reception {
             v.frame = v.units = 0;
           }
         }
+        if (source >= 0)
+          trip.needs = trips[source].needs;
+        else if (!target)
+          for (auto& desk : desks)
+            if (desk.tile && desk.front() == start) trip.needs = desk.needs[0];
         trip.disease = disease;
 
         trip.retry = 0;
@@ -445,7 +455,7 @@ struct Reception {
           !trips[j].moving())
         queued = true;
     if (!queued && route(m, start, destination(trip.disease), trip.disease,
-                         trip.visit.patient)) {
+                         trip.visit.patient, i)) {
       trip.visit.cancel();
       return;
     }
@@ -455,6 +465,7 @@ struct Reception {
     int slot = firstWait;
     while (slot < endWait && trips[slot].active()) ++slot;
     if (slot == endWait) return;
+    trips[slot].needs = trip.needs;
     trips[slot].order = ++nextOrder;
     if (route(m, start, seatGoal, trip.disease, trip.visit.patient, slot) ||
         route(m, start, queueGoal, trip.disease, trip.visit.patient, slot)) {
@@ -486,6 +497,35 @@ struct Reception {
   template <class Map>
   bool tick(Map& m, int dt) {
     bool dirty = tickDepartures(dt);
+    comfort.elapsed += dt;
+    if (comfort.elapsed >= 100) {
+      comfort.elapsed -= 100;
+      comfort.diffuse(m);
+      if ((comfort.hour += fastNeeds ? 10 : 1) >= 50) {
+        comfort.hour = 0;
+        dirty = true;
+        const int monthDays[] = {31, 28, 31, 30, 31, 30,
+                                 31, 31, 30, 31, 30, 31};
+        if (++comfort.day > monthDays[comfort.month - 1]) {
+          comfort.day = 1;
+          comfort.month = comfort.month % 12 + 1;
+        }
+        for (auto& d : desks)
+          for (int j = 0; j < d.count; j++)
+            comfort.update(d.needs[j], d.line[j]);
+        for (int i = 0; i < endWait; i++) {
+          auto& a = trips[i];
+          if (!a.active() || (i >= 256 && i < firstWait)) continue;
+          int t = a.path[a.index];
+          if (i < m.count && !a.moving()) {
+            auto r = m.rooms[i];
+            int p = a.visit.tile;
+            t = r.x + p % 8 + 128 * (r.y + p / 8);
+          }
+          comfort.update(a.needs, t);
+        }
+      }
+    }
     // Reused slots must not let a new arrival jump an older referral.
     int ready[capacity], count = 0;
     for (int i = firstWait; i < endWait; i++)
@@ -518,11 +558,19 @@ struct Reception {
         dirty = true;
         continue;
       }
+      auto& soda = sodas[maxDesks + i - firstWait];
+      if (soda.machine) {
+        soda.tick(*this, w.needs, dt);
+        dirty = true;
+        continue;
+      }
       if (w.moving() || (w.retry -= dt) > 0) continue;
       w.retry = 500;
-      if (route(m, t, destination(w.disease), w.disease, w.visit.patient)) {
+      if (route(m, t, destination(w.disease), w.disease, w.visit.patient, i)) {
         standing[t] = 0;
         w.visit.cancel();
+        dirty = true;
+      } else if (soda.start(*this, m, t, w.disease, w.visit.patient, w.needs)) {
         dirty = true;
       } else if (!bench[t] &&
                  route(m, t, seatGoal, w.disease, w.visit.patient, i)) {
@@ -562,6 +610,17 @@ struct Reception {
         continue;
       }
       if (d.count <= int(approaching(d))) continue;
+      auto& soda = sodas[&d - desks];
+      if (soda.machine) {
+        soda.tick(*this, d.needs[0], dt);
+        dirty = true;
+        continue;
+      }
+      if (soda.start(*this, m, d.front(), d.illness[0], d.patients[0],
+                     d.needs[0])) {
+        dirty = true;
+        continue;
+      }
       d.elapsed += dt;
       // reception_desk.lua: 4 + 50 * (1 - skill) ticks at skill 0.5.
       if (d.elapsed < 2900) continue;
@@ -576,6 +635,7 @@ struct Reception {
       d.served++;
       --d.count;
       for (int i = 0; i < d.count; i++) {
+        d.needs[i] = d.needs[i + 1];
         d.patients[i] = d.patients[i + 1];
         d.illness[i] = d.illness[i + 1];
       }
@@ -630,7 +690,24 @@ struct Reception {
     officeArt.paint(dst, clip, px, py, id, progress < 0 ? 0 : progress / 1000,
                     flip);
   }
+  static void paintDesk(SDL_Surface* dst, SDL_Rect clip, int px, int py,
+                        int dir) {
+    officeArt.paint(dst, clip, px, py, 59 + Office::eastArt(dir), 0, dir >= 2);
+  }
+  static void paintBench(SDL_Surface* dst, SDL_Rect clip, int px, int py,
+                         int dir) {
+    officeArt.paint(dst, clip, px, py, 106 + Office::eastArt(dir), 0, dir >= 2);
+  }
   void paint(SDL_Surface* dst, SDL_Rect clip, int t, int px, int py) const {
+    if (comfort.kind[t] && (!sodaAt[t] || sodas[sodaAt[t] - 1].phase != 1))
+      Comfort::sprite(dst, clip, px, py, comfort.kind[t], comfort.face[t]);
+    if (sodaAt[t]) {
+      if (bench[t])
+        officeArt.paint(dst, clip, px, py, 106 + Office::eastArt(bench[t] - 1),
+                        0, bench[t] >= 3);
+      sodas[sodaAt[t] - 1].paint(*this, dst, clip, t, px, py);
+      return;
+    }
     if (bench[t]) {
       int dir = bench[t] - 1;
       int id = standing[t] ? standing[t] : traffic[t];
@@ -643,17 +720,15 @@ struct Reception {
           return;
         }
       }
-      officeArt.paint(dst, clip, px, py, 106 + Office::eastArt(dir), 0,
-                      dir >= 2);
+      paintBench(dst, clip, px, py, dir);
     }
     if (centres[t]) {
       auto& d = desks[centres[t] - 1];
       bool behind = d.dir == 0 || d.dir == 3;
-      int id = 59 + Office::eastArt(d.dir);
-      if (behind) officeArt.paint(dst, clip, px, py, id, 0, d.dir >= 2);
+      if (behind) paintDesk(dst, clip, px, py, d.dir);
       if (d.staffed && !d.staffWalk)
         person(dst, clip, px, py, 59, delta(d.dir), -1);
-      if (!behind) officeArt.paint(dst, clip, px, py, id, 0, d.dir >= 2);
+      if (!behind) paintDesk(dst, clip, px, py, d.dir);
     }
     if (lineAt[t] || reserved[t]) {
       for (auto& d : desks) {
@@ -699,10 +774,6 @@ struct Reception {
     int t = m.y * 128 + m.x, i = selected(t);
     bool ok = i >= 0 || valid(m, t, direction);
     int dir = i >= 0 ? desks[i].dir : direction;
-    int x = 320 + People::worldX(t) - cx, y = 240 + People::worldY(t) - cy;
-    if (i < 0 && ok)
-      officeArt.paint(screen, {0, 0, 640, 480}, x, y - 16,
-                      59 + Office::eastArt(dir), 0, dir >= 2, true);
     for (int a = -1; a <= 1; a++) {
       int u = t + a * delta(dir), left = 320 + People::worldX(u) - cx,
           top = 240 + People::worldY(u) - cy;

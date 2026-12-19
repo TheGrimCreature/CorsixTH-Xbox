@@ -5,6 +5,10 @@
 // Use the same local grid, door animations and walking clock as the GP.
 struct Clinic {
   using V = Consultation;
+  Office::Plants plants;
+  bool staffed = false;
+  bool ready() const { return staffed && origin != 0; }
+  static int idleArt(bool inflation) { return inflation ? 83 : 82; }
   int origin = 0, step = 0;
   bool inflation = false;
   int returning = 0, progress = 0;
@@ -12,8 +16,8 @@ struct Clinic {
   Uint32 seed = 1;
   // MeanderAction between visits. Finish the current stride before
   // returning to the staff use tile when a patient reaches the door.
-  bool meander(int size, int entry, int dt, bool called) {
-    if (returning) return false;
+  bool meander(RoomSize size, int entry, int dt, bool called) {
+    if (!ready() || returning) return false;
     if (tile != next) {
       units += dt * animationFPS;
       if (units < walkUnits) return true;
@@ -51,7 +55,7 @@ struct Clinic {
     if (tile != p) return;
     int d = next - tile;
     if (!d) {
-      officeArt.paint(dst, clip, x, y, inflation ? 83 : 82, 0, false);
+      officeArt.paint(dst, clip, x, y, idleArt(inflation), 0, false);
       return;
     }
     bool flip = d == -1 || d == 8;
@@ -87,30 +91,39 @@ struct Clinic {
   int worker() const { return origin + (inflation ? 7 : 8); }
   Office layout() const {
     Office o;
+    o.plants = plants;
+    if (!origin) return o;
     if (inflation) o.items[0] = {origin - 9, 1};
     o.items[1] = {origin - int(inflation), 0};
     o.items[2] = {worker(), 0};
     return o;
   }
-  bool fits(int size, int entry) const {
+  bool fits(RoomSize size, int entry) const {
     int path[64];
-    return entry != customer() && (!inflation || entry != origin + 1) &&
-           layout().routes(size, entry, path) && path[customer()] >= 0 &&
-           (!inflation || path[origin + 1] >= 0);
-  }
-  bool setup(int type, int size, int entry) {
-    inflation = type == 3;
-    for (int j = 1; j < size - 1; j++)
-      for (int i = 1; i < size - 1; i++) {
-        origin = j * 8 + i;
-        if (fits(size, entry)) {
-          tile = next = goal = worker();
-          seed += entry + size * 31 + type * 713;
-          return true;
-        }
-      }
-    origin = 0;
-    return false;
+    auto floor = layout();
+    if (!origin)
+      return floor.routes(size, entry, path) &&
+             (!staffed || (tile != entry && path[tile] >= 0));
+    // machines/inflator.lua needs a 3x3 footprint. The north Pharmacy
+    // cabinet only needs the tile on its left at the patient's row.
+    int x = origin % 8, y = origin / 8;
+    if (x < 1 || (inflation ? (x + 1 >= size.w || y < 1 || y + 1 >= size.h)
+                            : y + 2 >= size.h))
+      return false;
+    if (entry == customer() || (inflation && entry == origin + 1) ||
+        !floor.routes(size, entry, path) || path[customer()] < 0)
+      return false;
+    if (inflation) {
+      const int route[] = {-7, 1, 9, 8};
+      for (int d : route)
+        if (path[origin + d] < 0) return false;
+    } else if (path[origin + 16] < 0)
+      return false;
+    // Remove the reserved worker position when checking the staff route.
+    floor.items[2] = {};
+    return floor.routes(size, entry, path) && path[worker()] >= 0 &&
+           (!staffed ||
+            (path[tile] >= 0 && path[next] >= 0 && path[goal] >= 0));
   }
   int sequence(int sex) const {
     const int pharmacy[] = {66, 67, 68 + sex, 70, 73 + sex, 75};
@@ -128,7 +141,7 @@ struct Clinic {
     for (int j = 0; j < 9; j++)
       if (ids[j] == id) doorAudio.play(11 + j);
   }
-  void advance(V& v, int size) {
+  void advance(V& v, RoomSize size) {
     v.frame = 0;
     if (v.state == V::Waiting)
       v.state = V::Entering;
@@ -162,7 +175,7 @@ struct Clinic {
                                   : v.bank() + 8 + v.flippedDoor();
     sound(v);
   }
-  void tick(V& v, int size, int dt) {
+  void tick(V& v, RoomSize size, int dt) {
     if (v.state == V::Waiting) advance(v, size);
     v.units += dt * animationFPS;
     while (v.state != V::Depart) {
@@ -178,14 +191,25 @@ struct Clinic {
         sound(v);
     }
   }
+  static void paintMachine(SDL_Surface* dst, SDL_Rect clip, int x, int y,
+                           bool inflation) {
+    officeArt.paint(dst, clip, x, y, inflation ? 76 : 65, 0, false);
+  }
   void paint(SDL_Surface* dst, SDL_Rect clip, int p, int x, int y,
              const V& v) const {
-    if (!origin) return;
+    if (!origin) {
+      if (staffed) paintStaff(dst, clip, p, x, y);
+      return;
+    }
+    if (!staffed) {
+      if (p == origin) paintMachine(dst, clip, x, y, inflation);
+      return;
+    }
     auto draw = [&](int tile, int id, int f = 0) {
       if (p == tile) officeArt.paint(dst, clip, x, y, id, f, false);
     };
     if (v.state != V::Seated) {
-      draw(origin, inflation ? 76 : 65);
+      if (p == origin) paintMachine(dst, clip, x, y, inflation);
       if (returning)
         paintDoctor(dst, clip, p, x, y, v);
       else

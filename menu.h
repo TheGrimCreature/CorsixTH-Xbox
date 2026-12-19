@@ -32,10 +32,9 @@ struct HospitalMenu {
       return;
     }
     if (b != SDL_CONTROLLER_BUTTON_A) return;
-    doorAudio.play(11);
+    doorAudio.menuClick();
     if (row < 4) {
-      m.type = row;
-      m.extra = 0;
+      m.chooseRoom(row);
     } else if (row == 4)
       rec.editing = true;
     else if (row == 5) {
@@ -47,7 +46,10 @@ struct HospitalMenu {
       rec.mode = (rec.mode + 1) % 5;
       return;
     } else if (row == 8) {
-      rec.benching = true;
+      if (m.selected() >= 0)
+        m.remove();
+      else
+        rec.benching = true;
     } else {
       rec.arrivals = !rec.arrivals;
       rec.arrivalTime = 0;
@@ -61,7 +63,7 @@ struct HospitalMenu {
   }
   static void label(int x, int y, const char* text, Uint32 ink, int scale = 2) {
     for (; *text; text++) {
-      auto a = officeArt.frames[129 + *text - 31][0];
+      auto a = officeArt.frames[147 + *text - 31][0];
       for (int j = 0; j < a[3]; j++)
         for (int i = 0; i < a[2]; i++) {
           int c = a[5 + j * a[2] + i];
@@ -90,8 +92,8 @@ struct HospitalMenu {
           "Reception",
           "Doors and windows",
           manual,
-          rec.arrivals ? "Auto arrivals: On" : "Auto arrivals: Off",
-          "Benches"};
+          rec.arrivals ? "Hospital: Open" : "Hospital: Closed",
+          available ? "Remove room" : "Benches"};
       for (int j = 0; j < 9; j++) {
         int top = 99 + 30 * j;
         bool on = j == row;
@@ -105,6 +107,6 @@ struct HospitalMenu {
       }
       label(133, 384, "A Select    B Close", 0xb9f7eb);
     }
-    officeArt.paint(screen, {0, 0, 640, 480}, px(), py(), 128, 0, false);
+    officeArt.paint(screen, {0, 0, 640, 480}, px(), py(), 146, 0, false);
   }
 };

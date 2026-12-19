@@ -24,11 +24,20 @@ static Calendar calendar;
 static uint8_t packed[80000], level[163948], tab[1356], data[266978];
 static uint8_t title[640 * 480], titlePal[768], mapPal[768];
 static SDL_Surface *blocks[226], *screen, *splash;
+static SDL_Surface* blueprint[6]{};
 static int cx, cy;
 static bool cacheValid;
 static SDL_Surface* cache;
 static const char* problem;
 #include "door_audio.h"
+struct ConfirmButton {
+  bool held = false;
+  bool press() {
+    if (held) return false;
+    held = true;
+    return true;
+  }
+};
 #include "freebuild.h"
 
 template <size_t N>
@@ -94,6 +103,29 @@ static bool decode(int id) {
     }
     pos += count;
     full = pos % w == 0;
+  }
+  // Preserve the CD tile outlines and centre marks. Remap the blueprint
+  // copies only, since the map itself also uses the block palette.
+  int slot = id == 24 ? 0 : id == 67 ? 5 : id >= 37 && id <= 40 ? id - 36 : -1;
+  if (slot >= 0) {
+    uint8_t colors[768];
+    memcpy(colors, mapPal, sizeof colors);
+    for (int c = 0; c < 255; ++c) {
+      auto rgb = colors + 3 * c;
+      if (slot == 5) {
+        bool edge = rgb[1] > 18;
+        rgb[0] = edge ? 63 : 55;
+        rgb[1] = edge ? 24 : 8;
+        rgb[2] = edge ? 22 : 8;
+      } else {
+        bool edge = rgb[1] > 20;
+        rgb[0] = edge ? 45 : 30;
+        rgb[1] = edge ? 60 : 51;
+        rgb[2] = 63;
+      }
+    }
+    blueprint[slot] = image(w, h, pixels, colors, true);
+    if (!blueprint[slot]) return false;
   }
   blocks[id] = image(w, h, pixels, mapPal, true);
   return blocks[id] != nullptr;
@@ -168,9 +200,34 @@ static void renderRegion(SDL_Surface* target, SDL_Rect area, int cameraX,
                          int cameraY, bool walls) {
   SDL_SetClipRect(target, &area);
   SDL_FillRect(target, &area, 0);
+  // A room's last rear wall precedes its first foreground wall by one
+  // diagonal. Draw the whole interior in that gap, preserving tile order
+  // inside the room even when a sprite spans several tiles.
+  Uint16 firstRoom[256]{}, nextRoom[256];
+  if (sandbox.active && walls) {
+    for (int i = 0; i < sandbox.count; i++) {
+      auto r = sandbox.rooms[i];
+      int depth = r.x + r.y + SDL_min(r.size.w, r.size.h);
+      nextRoom[i] = firstRoom[depth];
+      firstRoom[depth] = i + 1;
+    }
+  }
   // Draw the ground first, then depth-sort walls along diagonals.
   for (int pass = 0; pass <= int(walls); ++pass) {
     for (int d = 0; d <= 254; ++d) {
+      if (pass) {
+        for (int slot = firstRoom[d]; slot;) {
+          int i = slot - 1;
+          slot = nextRoom[i];
+          auto r = sandbox.rooms[i];
+          sandbox.paintInterior(target, area, r, cameraX, cameraY,
+                                d - r.x - r.y);
+          if (d - r.x - r.y < SDL_max(r.size.w, r.size.h)) {
+            nextRoom[i] = firstRoom[d + 1];
+            firstRoom[d + 1] = i + 1;
+          }
+        }
+      }
       int bottom = 256 + d * 16 - cameraY;
       if (bottom <= area.y || bottom >= area.y + area.h + 255) continue;
       for (int x = d > 127 ? d - 127 : 0; x <= d && x < 128; ++x) {
@@ -188,15 +245,13 @@ static void renderRegion(SDL_Surface* target, SDL_Rect area, int cameraX,
           bool translucent = false;
           if (sandbox.active) {
             int replacement = sandbox.tiles[y * 128 + x][layer];
-            // Visits never change wall visibility. Fade only the foreground
-            // of the office being furnished, keeping doors and shared walls.
-            if (layer && sandbox.furnish >= 0 && !id && replacement &&
-                !sandbox.tiles[y * 128 + x][0]) {
+            translucent = sandbox.transparent && layer && replacement && !id;
+            if (translucent && sandbox.furnish >= 0) {
               auto r = sandbox.rooms[sandbox.furnish];
               translucent =
                   layer == 1
-                      ? (y == r.y + r.size && x >= r.x && x < r.x + r.size)
-                      : (x == r.x + r.size && y >= r.y && y < r.y + r.size);
+                      ? (y == r.y + r.size.h && x >= r.x && x < r.x + r.size.w)
+                      : (x == r.x + r.size.w && y >= r.y && y < r.y + r.size.h);
             }
             if (replacement == FreeBuild::doorCode) {
               sandbox.paintDoor(target, area, 128 * y + x, left + 32,
@@ -219,7 +274,7 @@ static void renderRegion(SDL_Surface* target, SDL_Rect area, int cameraX,
             SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_NONE);
           }
         }
-        if (pass && sandbox.active)
+        if (pass && sandbox.active && !sandbox.tiles[128 * y + x][0])
           sandbox.paintOffice(target, area, 128 * y + x, left + 32,
                               bottom - 32);
       }
@@ -417,12 +472,14 @@ static bool testCabinets() {
       gp.stage = 1;
       o.items[1] = {};
       for (int mode = 0; mode < 2; mode++) {
+        sandbox.transparent = mode;
         sandbox.furnish = mode ? 0 : -1;
         renderRegion(screen, {0, 0, 640, 480}, cameraX, cameraY, true);
         for (int y = 0; y < 480; y++)
           memcpy(background[mode][y],
                  (Uint8*)screen->pixels + y * screen->pitch, 640 * 4);
       }
+      sandbox.transparent = false;
       sandbox.furnish = -1;
       for (int y = 0; y < 4; y++)
         for (int x = 0; x < 4; x++) {
@@ -459,6 +516,7 @@ static bool testCabinets() {
   int savedChoice = sandbox.choice;
   sandbox.choice = 1;
   for (int mode = 0; mode < 2; mode++) {
+    sandbox.transparent = mode;
     sandbox.furnish = mode ? 0 : -1;
     for (int wall = 0; wall < 4; wall++) {
       room.door = wall == 2 ? 4 : 0;
@@ -487,10 +545,93 @@ static bool testCabinets() {
   sandbox.rebuild();
   o = Office{};
   gp = GPCycle{};
+  sandbox.transparent = false;
   sandbox.furnish = -1;
   sandbox.choice = savedChoice;
   SDL_FreeSurface(sheet);
   return checked > 0 && !bad;
+}
+// Compare opaque foreground wall pixels against the same empty room.
+static bool testActorWalls() {
+  auto saved = sandbox.rooms[0];
+  auto& r = sandbox.rooms[0];
+  auto& clinic = sandbox.clinics[0];
+  auto& gp = sandbox.staff[0];
+  auto& guest = sandbox.reception.trips[0].visit;
+  auto savedGuest = guest;
+  auto& o = sandbox.offices[0];
+  static Uint32 empty[480][640];
+  static Uint8 mask[480][640];
+  SDL_Rect area = {112, 80, 416, 304};
+  auto render = [&]() {
+    renderRegion(screen, area, (r.x - r.y) * 32, (r.x + r.y + 3) * 16, true);
+  };
+  auto pixel = [](int x, int y) {
+    return ((Uint32*)((Uint8*)screen->pixels + y * screen->pitch))[x];
+  };
+  int checked = 0;
+  for (int type = 0; type <= 3; ++type) {
+    if (type == 2) continue;
+    r.type = type;
+    for (int side = 0; side < 4; ++side) {
+      r.door = side * 2;
+      r.windows = side % 2 ? 255 : 0;
+      sandbox.rebuild();
+      clinic = {};
+      gp = {};
+      guest = {};
+      o = {};
+      sandbox.transparent = false;
+      render();
+      for (int y = 80; y < 384; ++y)
+        for (int x = 112; x < 528; ++x) empty[y][x] = pixel(x, y);
+      sandbox.transparent = true;
+      sandbox.furnish = 0;
+      // Prevent furniture previews appearing in the wall reference.
+      gp.stage = 0;
+      render();
+      for (int y = 80; y < 384; ++y)
+        for (int x = 112; x < 528; ++x) mask[y][x] = empty[y][x] != pixel(x, y);
+      sandbox.transparent = false;
+      sandbox.furnish = -1;
+      if (type) {
+        clinic.inflation = type == 3;
+        clinic.origin = 9;
+        clinic.staffed = true;
+      } else
+        o.items[4] = {0, 0};
+      for (int k = 0; k < 12; ++k) {
+        const int perimeter[] = {0, 1, 2, 3, 11, 19, 27, 26, 25, 24, 16, 8};
+        int from = perimeter[k], to = perimeter[(k + 1) % 12];
+        for (int f = 0; f < walkFrames; ++f) {
+          clinic.tile = gp.tile = from;
+          clinic.next = gp.next = to;
+          gp.anim = 15 + (to > from);
+          guest.state = Consultation::Approach;
+          guest.tile = to;
+          guest.next = from;
+          guest.enlarged = type == 3;
+          guest.anim = guest.bank() + 10 + (from > to);
+          clinic.units = gp.units = guest.units = 1000 * f;
+          render();
+          for (int y = 80; y < 384; ++y)
+            for (int x = 112; x < 528; ++x)
+              if (mask[y][x] && pixel(x, y) != empty[y][x]) return false;
+          ++checked;
+        }
+      }
+    }
+  }
+  clinic = {};
+  gp = {};
+  guest = savedGuest;
+  o = {};
+  r = saved;
+  sandbox.rebuild();
+  printf(
+      "GP, Pharmacy and Inflator foreground walls: %d walking frames passed\n",
+      checked);
+  return true;
 }
 static bool testTiming() {
   if (speed(-8000, 0, 0) || speed(8000, 0, 0) || speed(-32768, 0, 0) != -414 ||
@@ -655,6 +796,39 @@ int main() {
   }
   if (!changeMap(1) || !calendar.freeBuild(true)) return 30;
   sandbox.begin();
+  for (int type = 0; type < 4; type++) {
+    sandbox.chooseRoom(type);
+    int minSide = type == 2 ? 6 : 4;
+    sandbox.pickButton(SDL_CONTROLLER_BUTTON_DPAD_LEFT);
+    sandbox.pickButton(SDL_CONTROLLER_BUTTON_DPAD_UP);
+    sandbox.pickButton(SDL_CONTROLLER_BUTTON_A);
+    auto rectangle = sandbox.plan();
+    if (!sandbox.planning || rectangle.size.w != minSide ||
+        rectangle.size.h != minSide + 1)
+      return 215;
+    for (int w = minSide; w <= 8; ++w)
+      for (int h = minSide; h <= 8; ++h) {
+        rectangle.size = {w, h};
+        bool used[64]{};
+        for (int slot = 0; slot < rectangle.size.slots(); ++slot) {
+          auto e = sandbox.edge(rectangle, slot);
+          int p = sandbox.entry(rectangle, slot);
+          if (!sandbox.contains(rectangle, e.inside) ||
+              sandbox.contains(rectangle, e.outside) ||
+              !Office::inside(p, rectangle.size) || used[p])
+            return 216;
+          used[p] = true;
+        }
+        int paths[64];
+        if (!Office{}.routes(rectangle.size, 0, paths) ||
+            paths[8 * (h - 1) + w - 1] < 0)
+          return 217;
+      }
+    sandbox.chooseRoom(type);
+    sandbox.pickButton(SDL_CONTROLLER_BUTTON_B);
+    if (sandbox.planning || sandbox.picker.page) return 218;
+  }
+  sandbox.type = 0;
   const Camera startView = sandbox.mapView;
   int originX = cx, originY = cy;
   // Partial-tile movement, no drift, and no snap when an editor closes.
@@ -679,13 +853,74 @@ int main() {
   sandbox.home();
   sandbox.focus();
   if (cx != originX || cy != originY) return 99;
+  sandbox.chooseRoom(0);
+  sandbox.pickButton(SDL_CONTROLLER_BUTTON_A);
+  auto previewRoom = sandbox.plan();
+  Uint8 conflicts[64]{};
+  int baseTile = previewRoom.x + 128 * previewRoom.y;
+  if (!sandbox.valid(previewRoom, conflicts)) return 219;
+  sandbox.reception.comfort.kind[baseTile] = Comfort::Plant;
+  if (sandbox.valid(previewRoom, conflicts) || !conflicts[0] || conflicts[1])
+    return 220;
+  sandbox.reception.comfort.kind[baseTile] = 0;
+  Clinic cabinet{};
+  cabinet.origin = 3;
+  if (!cabinet.fits(4, 26)) return 221;
+  cabinet.inflation = true;
+  if (cabinet.fits(4, 26)) return 222;
   printf(
       "Free Build smooth pan, release, limits and cursor alignment passed\n");
   drawMap(true);
   sandbox.draw();
+  {
+    DoorAudio test{};
+    Sint16 samples[2048];
+    SDL_memset(samples, 0x77, sizeof samples);
+    test.clips[0].count = 1;
+    DoorAudio::mix(&test, (Uint8*)samples, sizeof samples);
+    for (auto v : samples)
+      if (v) return 206;
+    Sint16 peak[] = {32767, 32767}, trough[] = {-32768, -32768};
+    for (auto& c : test.clips) c = {peak, 2, 0};
+    for (auto& c : test.tails) c = {trough, 2, 0};
+    test.click = {peak, 2, 0};
+    DoorAudio::mix(&test, (Uint8*)samples, sizeof samples);
+    for (int i = 0; i < 2048; i++)
+      if (i < 10 ? samples[i] < 32000 : samples[i] != 0) return 207;
+    Sint16 tone[] = {12000, 12000}, silence[] = {0, 0};
+    test.clips[0] = {tone, 2, 0};
+    test.tails[0] = {silence, 2, 0};
+    DoorAudio::mix(&test, (Uint8*)samples, sizeof samples);
+    for (int i = 0; i < 10; i++)
+      if (samples[i] != 12000) return 209;
+    printf(
+        "Silent startup, null voice, 39-voice mix and sample boundary "
+        "passed\n");
+  }
+  ConfirmButton confirm;
+  if (!confirm.press()) return 201;
+  doorAudio.menuClick();
+  Sint16 clickBlock[2048];
+  DoorAudio::mix(&doorAudio, (Uint8*)clickBlock, 256);
+  for (int i = 0; i < 1000; i++) {
+    if (confirm.press()) return 202;
+    doorAudio.menuClick();
+  }
+  if (doorAudio.click.position != 64 * 147) return 203;
+  confirm.held = false;
+  if (!confirm.press()) return 204;
   if (SDL_SaveBMP(screen, "build/plan.bmp") || !sandbox.place() ||
-      sandbox.place())
+      sandbox.planning || sandbox.place())
     return 31;
+  for (int i = 0; i < 240; i++) {
+    sandbox.tickOffices(16);
+    DoorAudio::mix(&doorAudio, (Uint8*)clickBlock, sizeof clickBlock);
+    for (auto sample : clickBlock)
+      if (sample) return 205;
+  }
+  printf(
+      "Room placement: held A, overlapping clicks and 240 silent blocks "
+      "passed\n");
   drawMap(true);
   sandbox.draw();
   if (SDL_SaveBMP(screen, "build/office.bmp")) return 32;
@@ -728,23 +963,54 @@ int main() {
   for (auto& clip : doorAudio.clips)
     if (clip.position < clip.count * 320) return 51;
   printf("Door entry, exit and overlapping stereo cues passed\n");
-  sandbox.enterOffice();
+  // Opening a picker must preserve the complete wall layer.
+  renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);
+  static Uint32 wallsBefore[480][640];
+  for (int y = 0; y < 480; y++)
+    memcpy(wallsBefore[y], (Uint8*)screen->pixels + y * screen->pitch, 640 * 4);
+  sandbox.pickObjects();
+  renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);
+  for (int y = 0; y < 480; y++)
+    if (memcmp(wallsBefore[y], (Uint8*)screen->pixels + y * screen->pitch,
+               640 * 4))
+      return 178;
+  sandbox.pickButton(SDL_CONTROLLER_BUTTON_A);
+  if (sandbox.furnish != 0 || sandbox.transparent) return 179;
   sandbox.focus();
   auto testRoom = sandbox.rooms[0];
   auto& office = sandbox.offices[0];
   auto put = [&](int type, int pos, int dir) {
     sandbox.x = testRoom.x + pos % 8;
     sandbox.y = testRoom.y + pos / 8;
-    sandbox.choice = type;
+    if (sandbox.staff[0].stage < 0) {
+      sandbox.pickObjects();
+      if (sandbox.picker.page != Picker::OfficeList) return false;
+      sandbox.picker.row = type;
+      sandbox.pickButton(SDL_CONTROLLER_BUTTON_A);
+    } else
+      sandbox.choice = type;
     sandbox.rotation = dir;
     if (!sandbox.allowed()) return false;
+    if (type < 4) {
+      renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);
+      for (int y = 0; y < 480; ++y)
+        memcpy(wallsBefore[y], (Uint8*)screen->pixels + y * screen->pitch,
+               640 * 4);
+    }
     sandbox.officeButton(SDL_CONTROLLER_BUTTON_A);
+    if (type < 4) {
+      renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);
+      for (int y = 0; y < 480; ++y)
+        if (memcmp(wallsBefore[y], (Uint8*)screen->pixels + y * screen->pitch,
+                   640 * 4))
+          return false;
+    }
     return true;
   };
   for (int k = 0; k < 3; k++) {
     if (!put(k, 9, 0)) return 58;
     for (int dir = 1; dir <= 4; dir++) {
-      sandbox.officeButton(SDL_CONTROLLER_BUTTON_Y);
+      sandbox.officeButton(SDL_CONTROLLER_BUTTON_X);
       if (office.items[k].dir != dir % 4) return 59;
     }
     sandbox.officeButton(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
@@ -754,7 +1020,7 @@ int main() {
     return 52;
   sandbox.x = testRoom.x + 1;
   sandbox.y = testRoom.y;
-  sandbox.officeButton(SDL_CONTROLLER_BUTTON_Y);
+  sandbox.officeButton(SDL_CONTROLLER_BUTTON_X);
   if (office.items[0].dir != 0) return 60;
   for (int profile = 0; profile < 2; profile++) {
     if (!put(4 + profile, 17, 0) || put(5 - profile, 16, 0) ||
@@ -820,7 +1086,7 @@ int main() {
         phases |= bit;
         sandbox.tickOffices(33);
       }
-      if (!responded || (profile && !spoke)) return 132;
+      if (!responded || !spoke) return 132;
       if (phases != 4094 || visit.active() ||
           visit.completed != completed + 1 || doorAudio.clips[9].position ||
           doorAudio.clips[10].position)
@@ -1121,7 +1387,7 @@ int main() {
         sandbox.x = r.x + 1;
         sandbox.y = r.y + 1;
         cx = (r.x - r.y) * 32;
-        cy = (r.x + r.y + r.size - 1) * 16;
+        cy = (r.x + r.y + r.size.h - 1) * 16;
         sandbox.menu.x = 530000;
         sandbox.menu.y = 340000;
         bool shot = false;
@@ -1150,8 +1416,29 @@ int main() {
               sandbox.x = r.x + 1;
               sandbox.y = r.y + 1;
             }
-            if (!sandbox.equip(id)) return 125;
+            sandbox.pickObjects();
+            if (sandbox.picker.page != Picker::ClinicList) return 172;
+            sandbox.pickButton(SDL_CONTROLLER_BUTTON_A);
+            bool placed = false;
+            for (int a = 1; a < r.size.h - 1 && !placed; a++)
+              for (int b = 1; b < r.size.w - 1 && !placed; b++) {
+                sandbox.x = r.x + b;
+                sandbox.y = r.y + a;
+                sandbox.placeButton(SDL_CONTROLLER_BUTTON_A);
+                placed = sandbox.clinics[id].origin != 0;
+              }
+            if (!placed) return 125;
             auto& clinic = sandbox.clinics[id];
+            if (clinic.staffed || clinic.ready()) return 210;
+            sandbox.pickObjects();
+            sandbox.picker.row = 1;
+            sandbox.pickButton(SDL_CONTROLLER_BUTTON_A);
+            sandbox.x = r.x + clinic.worker() % 8;
+            sandbox.y = r.y + clinic.worker() / 8;
+            if (sandbox.placing != FreeBuild::clinicStaff) return 211;
+            sandbox.placeButton(SDL_CONTROLLER_BUTTON_A);
+            if (!clinic.ready() || sandbox.placing) return 212;
+            clinic.pause = 0;
             for (int f = 0; f < 11; f++)
               clinic.meander(r.size, sandbox.entry(r, r.door), 50, false);
             if (clinic.tile == clinic.worker()) return 147;
@@ -1216,6 +1503,167 @@ int main() {
       printf(
           "Pharmacy accepted next referral during previous patient's walk "
           "home\n");
+      sandbox.picker.show(Picker::OfficeList, 0);
+      renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);
+      sandbox.draw();
+      SDL_SaveBMP(screen, "build/picker15.bmp");
+      sandbox.picker.page = Picker::Closed;
+      SDL_FillRect(screen, nullptr, 0x346080);
+      for (int j = 0; j < 20; j++) {
+        int id = j < 16    ? (j < 4 ? 130 + j : 134 + j - 4)
+                 : j == 16 ? 6
+                 : j == 17 ? 128
+                 : j == 18 ? 129
+                           : 146;
+        officeArt.paint(screen, {0, 0, 640, 480}, 90 + j % 4 * 148,
+                        85 + j / 4 * 89, id, 0, false);
+      }
+      SDL_SaveBMP(screen, "build/art15.bmp");
+      auto& comfort = rec.comfort;
+      // Verify the picker, all orientations, reservation and round trip.
+      int beforeDrinks = comfort.drinks;
+      for (int dir = 0; dir < 4; dir++) {
+        sandbox.picker.show(Picker::Corridor);
+        sandbox.picker.row = 2;
+        sandbox.pickButton(SDL_CONTROLLER_BUTTON_A);
+        for (int j = 0; j < dir; j++)
+          sandbox.placeButton(SDL_CONTROLLER_BUTTON_X);
+        int machine = 0, from = 0;
+        for (int radius = 1; radius < 25 && !machine; radius++)
+          for (int dx = -radius; dx <= radius && !machine; dx++)
+            for (int dy = -radius; dy <= radius && !machine; dy++) {
+              int t = start + 128 * dy + dx;
+              if (t < 512 || t >= 15872) continue;
+              sandbox.x = t % 128;
+              sandbox.y = t / 128;
+              if (!sandbox.validExtra(t)) continue;
+              int front = t + Reception::delta(dir);
+              for (int a = 0; a < 4; a++) {
+                int u = front + Reception::delta(a);
+                if (u != t && rec.clear(sandbox, u) &&
+                    sandbox.canStep(front, u)) {
+                  machine = t;
+                  from = u;
+                  break;
+                }
+              }
+            }
+        if (!machine) return 160;
+        sandbox.placeButton(SDL_CONTROLLER_BUTTON_A);
+        if (comfort.kind[machine] != Comfort::Machine) return 161;
+        for (int profile = 0; profile < 3; profile++) {
+          auto& drink = rec.sodas[0];
+          Needs n;
+          n.thirst = 94000;
+          for (int k = 0; k < 20 && !drink.machine; k++) {
+            n.cooldown = 0;
+            drink.start(rec, sandbox, from, profile == 2 ? 3 : 1, profile == 1,
+                        n);
+          }
+          if (!drink.machine) return 162;
+          sandbox.placeButton(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+          if (!comfort.kind[machine]) return 163;
+          bool used = false;
+          for (int k = 0; k < 250 && drink.machine; k++) {
+            drink.tick(rec, n, 50);
+            if (!used && drink.phase == 1) {
+              used = true;
+              if (profile == 2) {
+                char file[48];
+                snprintf(file, sizeof file, "build/drink15-%d.bmp", dir);
+                renderRegion(screen, {0, 0, 640, 480}, People::worldX(machine),
+                             People::worldY(machine), true);
+                if (SDL_SaveBMP(screen, file)) return 164;
+              }
+            }
+          }
+          if (!used || drink.machine || n.thirst > 24000 || n.loo < 5000)
+            return 165;
+          for (auto id : rec.sodaAt)
+            if (id) return 166;
+        }
+        sandbox.placeButton(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+        sandbox.placeButton(SDL_CONTROLLER_BUTTON_B);
+        if (comfort.kind[machine] ||
+            rec.approach[machine + Reception::delta(dir)])
+          return 167;
+      }
+      if (comfort.drinks != beforeDrinks + 12) return 168;
+      // A real reception line must retain FIFO order during a drink detour.
+      rec.mode = 0;
+      rec.patient = 1;
+      if (!rec.add(sandbox, d)) return 173;
+      rec.patient = 0;
+      if (!rec.add(sandbox, d)) return 174;
+      sandbox.placing = Comfort::Machine;
+      bool found = false;
+      for (int radius = 1; radius <= 6 && !found; radius++)
+        for (int dy = -radius; dy <= radius && !found; dy++)
+          for (int dx = -radius; dx <= radius && !found; dx++)
+            for (int face = 0; face < 4 && !found; face++) {
+              int t = d.front() + dx + 128 * dy;
+              if (t < 129 || t >= 16255) continue;
+              sandbox.x = t % 128;
+              sandbox.y = t / 128;
+              sandbox.dir = face;
+              if (!sandbox.validExtra(t)) continue;
+              sandbox.placeButton(SDL_CONTROLLER_BUTTON_A);
+              d.needs[0].thirst = 94000;
+              d.needs[0].cooldown = 0;
+              rec.tick(sandbox, 50);
+              found = rec.sodas[0].machine;
+              if (!found)
+                sandbox.placeButton(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+            }
+      if (!found) return 175;
+      sandbox.placing = 0;
+      for (int f = 0; f < 400 && rec.sodas[0].machine; f++) {
+        rec.tick(sandbox, 50);
+        if (d.count != 2 || d.patients[0] != 1 || d.patients[1]) return 176;
+      }
+      if (comfort.drinks != beforeDrinks + 13 || d.needs[0].thirst > 30000)
+        return 177;
+      rec.undo(d);
+      rec.undo(d);
+      sandbox.eraseExtra(sandbox.x + sandbox.y * 128, -1);
+      printf(
+          "Reception drink detour preserved FIFO and restored the queue "
+          "slot\n");
+      for (int kind = Comfort::Plant; kind <= Comfort::Radiator; kind++) {
+        sandbox.placing = kind;
+        int site = 0;
+        for (int t = 129; t < 16255 && !site; t++) {
+          sandbox.x = t % 128;
+          sandbox.y = t / 128;
+          if (sandbox.validExtra(t)) site = t;
+        }
+        if (!site) return 169;
+        sandbox.placeButton(SDL_CONTROLLER_BUTTON_A);
+        if (kind == Comfort::Plant) {
+          Needs a, b;
+          a.happy = b.happy = 50000;
+          a.day(30000, comfort.green[site], 2);
+          b.day(30000, false, 2);
+          if (a.happy != b.happy + 20) return 170;
+        } else {
+          for (int j = 0; j < 16; j++) comfort.diffuse(sandbox);
+          if (comfort.heat[comfort.buffer][site] < 30000) return 171;
+        }
+        sandbox.placeButton(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+        sandbox.placeButton(SDL_CONTROLLER_BUTTON_B);
+      }
+      printf(
+          "All 12 vending trips, reservation cleanup, plant and radiator "
+          "checks passed\n");
+      sandbox.home();
+      sandbox.focus();
+      sandbox.picker.show(Picker::Pause);
+      sandbox.picker.row = 2;
+      sandbox.pickButton(SDL_CONTROLLER_BUTTON_A);
+      if (!rec.fastNeeds) return 180;
+      sandbox.pickButton(SDL_CONTROLLER_BUTTON_A);
+      sandbox.pickButton(SDL_CONTROLLER_BUTTON_B);
+      if (rec.fastNeeds || sandbox.picker.page) return 181;
       // Overlapping traffic with repeated random diseases must drain cleanly.
       rec.arrivals = true;
       int admitted = d.served;
@@ -1285,15 +1733,29 @@ int main() {
     if (worker.cycles != 12) return 65;
     // Exercise all chair orientations, including the mirrored animations.
     rotated.items[2] = {12, d};
-    for (int patient = 0; patient < 2; patient++) {
+    for (int patient = 0; patient < 3; patient++) {
       Consultation visit{};
-      visit.patient = patient;
+      visit.patient = patient == 1;
+      visit.enlarged = patient == 2;
+      bool spoke = false, nodded = false, answered = false;
+      worker.start(rotated, 6);
       if (!visit.admit(rotated, 6, 43, d >= 2, worker)) return 91;
       for (int j = 0; j < 1600 && visit.active(); j++) {
-        worker.tick(rotated, 6, 50, true);
+        if (visit.seated())
+          worker.discuss(rotated, 50, visit.talking());
+        else
+          worker.tick(rotated, 6, 50, true);
         visit.tick(rotated, 6, worker, 50);
+        if (visit.state == Consultation::Seated) {
+          spoke |= visit.talking() && officeArt.length[visit.anim] > 1;
+          nodded |= visit.nodding() && officeArt.length[visit.anim] > 1;
+          answered |=
+              worker.anim == 100 + 4 * worker.profile + Office::eastArt(d) &&
+              officeArt.length[worker.anim] > 1;
+        }
       }
       if (visit.completed != 1 || visit.tile != 43) return 92;
+      if (!spoke || !nodded || !answered) return 213;
     }
   }
   for (int i = 2; i < 9; i++)
@@ -1394,6 +1856,9 @@ int main() {
       "GP furniture, both doctor profiles, occupancy, routes and audio cues "
       "passed\n");
   doorAudio.close();
+  doorAudio.close();
+  for (auto& c : doorAudio.clips)
+    if (c.samples || c.position || c.count) return 208;
   if (!sandbox.remove() || sandbox.count || sandbox.valid({0, 0, 4, 0}))
     return 33;
   // Find both a fully open site and one against a hospital wall.
@@ -1422,6 +1887,7 @@ int main() {
         flush = true;
       } else {
         if (!testCabinets()) return 118;
+        if (!testActorWalls()) return 214;
         for (int i = 1; i <= 8; ++i) {
           sandbox.slot = (start + i) % 8;
           auto e = sandbox.edge(room, sandbox.slot);
@@ -1503,7 +1969,6 @@ extern "C" int main() {
   bool actors = true;
   problem = calendar.message;
   if (!calendar.init()) return fail();
-  // A missing audio device must not disable the viewer.
   if (!doorAudio.start()) debugPrint("Audio unavailable: %s\n", SDL_GetError());
   SDL_GameController* pad = nullptr;
   bool titleMode = true, dirty = true, walls = true, running = true;
@@ -1513,6 +1978,7 @@ extern "C" int main() {
   Profile profile;
   Uint64 frequency = SDL_GetPerformanceFrequency();
   Uint32 previous = SDL_GetTicks();
+  ConfirmButton confirm;
   while (running) {
     Uint64 frameStart = SDL_GetPerformanceCounter();
     Uint32 start = SDL_GetTicks();
@@ -1530,13 +1996,23 @@ extern "C" int main() {
           !SDL_GameControllerGetAttached(pad)) {
         SDL_GameControllerClose(pad);
         pad = nullptr;
+        confirm.held = false;
       }
+      if (event.type == SDL_CONTROLLERBUTTONUP &&
+          event.cbutton.button == SDL_CONTROLLER_BUTTON_A)
+        confirm.held = false;
       if (event.type != SDL_CONTROLLERBUTTONDOWN) continue;
+      if (event.cbutton.button == SDL_CONTROLLER_BUTTON_A && !confirm.press())
+        continue;
       dirty = true;
       profile = {};
       int button = event.cbutton.button;
       if (sandbox.active) {
         if (sandbox.busy >= 0 && button != SDL_CONTROLLER_BUTTON_B) continue;
+        if (sandbox.picker.page) {
+          sandbox.pickButton(button);
+          continue;
+        }
         if (sandbox.menu.open) {
           sandbox.menu.button(sandbox, button);
           if (!sandbox.menu.open) {
@@ -1547,12 +2023,31 @@ extern "C" int main() {
           continue;
         }
         if (sandbox.furnish >= 0) {
+          if (button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER &&
+              !sandbox.consult.active() &&
+              sandbox.hall.mode == FreeBuild::Hall::Idle) {
+            sandbox.pickObjects();
+            continue;
+          }
+          if (sandbox.staff[sandbox.furnish].stage < 0) {
+            if (button == SDL_CONTROLLER_BUTTON_Y) {
+              sandbox.transparent = !sandbox.transparent;
+              continue;
+            }
+          }
+          int item = sandbox.kind();
+          bool installing = button == SDL_CONTROLLER_BUTTON_A &&
+                            sandbox.staff[sandbox.furnish].stage < 0 &&
+                            sandbox.allowed();
           sandbox.officeButton(button);
           sandbox.focus();
+          if (installing && item < 4 &&
+              sandbox.staff[sandbox.furnish].stage < 0)
+            sandbox.pickObjects();
           continue;
         }
         if (sandbox.edit >= 0) {
-          int n = 4 * (sandbox.rooms[sandbox.edit].size - 2);
+          int n = sandbox.rooms[sandbox.edit].size.slots();
           switch (button) {
             case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
             case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
@@ -1575,6 +2070,13 @@ extern "C" int main() {
           sandbox.focus();
           continue;
         }
+        if (sandbox.placing) {
+          if (button == SDL_CONTROLLER_BUTTON_Y)
+            sandbox.transparent = !sandbox.transparent;
+          else
+            sandbox.placeButton(button);
+          continue;
+        }
         if (sandbox.reception.benching) {
           sandbox.reception.benchButton(sandbox, button);
           continue;
@@ -1582,6 +2084,33 @@ extern "C" int main() {
         if (sandbox.reception.editing) {
           sandbox.reception.button(sandbox, button);
           continue;
+        }
+        if (sandbox.planning) {
+          if (button == SDL_CONTROLLER_BUTTON_A)
+            sandbox.place();
+          else if (button == SDL_CONTROLLER_BUTTON_B)
+            sandbox.planning = false;
+          else if (button == SDL_CONTROLLER_BUTTON_RIGHTSTICK ||
+                   button == SDL_CONTROLLER_BUTTON_X) {
+            sandbox.planning = false;
+            sandbox.picker.show(Picker::Dimensions);
+          } else if (button == SDL_CONTROLLER_BUTTON_Y)
+            sandbox.transparent = !sandbox.transparent;
+          continue;
+        }
+        if (button == SDL_CONTROLLER_BUTTON_A && sandbox.menu.py() >= 406) {
+          int x = sandbox.menu.px() - 32;
+          if (x >= 206 && x < 248)
+            sandbox.picker.show(Picker::Rooms);
+          else if (x >= 248 && x < 285)
+            sandbox.picker.show(Picker::Corridor);
+          else if (x >= 285 && x < 322)
+            sandbox.transparent = !sandbox.transparent;
+          else if (x >= 322 && x < 364)
+            sandbox.reception.editing = true;
+          else if (x < 40)
+            button = SDL_CONTROLLER_BUTTON_RIGHTSHOULDER;
+          if (button == SDL_CONTROLLER_BUTTON_A) continue;
         }
         switch (button) {
           case SDL_CONTROLLER_BUTTON_LEFTSTICK:
@@ -1591,35 +2120,31 @@ extern "C" int main() {
             pointerX = sandbox.menu.x;
             pointerY = sandbox.menu.y;
             sandbox.menu.open = true;
-            doorAudio.play(11);
+            doorAudio.menuClick();
             break;
           case SDL_CONTROLLER_BUTTON_A:
             if (sandbox.selected() >= 0)
               sandbox.visit();
             else
-              sandbox.place();
+              sandbox.picker.show(Picker::Rooms);
             break;
           case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
-            sandbox.remove();
+            sandbox.pickObjects();
             break;
           case SDL_CONTROLLER_BUTTON_X:
-            sandbox.type = (sandbox.type + 1) % 4;
-            sandbox.extra = 0;
+            sandbox.picker.show(Picker::Rooms);
             break;
           case SDL_CONTROLLER_BUTTON_Y:
-            if (sandbox.selected() >= 0 &&
-                !sandbox.rooms[sandbox.selected()].type) {
-              sandbox.enterOffice();
-              break;
-            }
-            if (sandbox.selected() >= 0) {
-              sandbox.equip(sandbox.selected());
-              break;
-            }
-            sandbox.extra = (sandbox.extra + 1) % 3;
+            sandbox.transparent = !sandbox.transparent;
+            break;
+          case SDL_CONTROLLER_BUTTON_RIGHTSTICK:
+            if (sandbox.selected() < 0)
+              sandbox.picker.show(Picker::Rooms);
+            else
+              sandbox.pickObjects();
             break;
           case SDL_CONTROLLER_BUTTON_START:
-            sandbox.home();
+            sandbox.picker.show(Picker::Pause);
             break;
           case SDL_CONTROLLER_BUTTON_B:
             sandbox.active = false;
@@ -1707,35 +2232,47 @@ extern "C" int main() {
       continue;
     }
     if (sandbox.active) {
-      int previousPhase = sandbox.phase;
-      if (sandbox.advance(SDL_min(dt, 100u))) {
-        for (int frame = previousPhase + 1; frame <= sandbox.phase; ++frame)
-          doorAudio.cue(sandbox.sequence(frame));
-        dirty = true;
-      }
-      dirty |= sandbox.tickOffices(SDL_min(dt, 100u));
-      if ((sandbox.furnish < 0 ||
-           sandbox.hall.mode == FreeBuild::Hall::Placing ||
-           sandbox.staff[sandbox.furnish].stage < 0) &&
-          pad && sandbox.busy < 0 && sandbox.edit < 0) {
-        dirty |= sandbox.point(
-            speed(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX), 0,
-                  0),
-            speed(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY), 0,
-                  0),
-            SDL_min(dt, 100u));
-        int u = speed(
-            SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX),
-            SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT),
-            SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT));
-        int v = speed(
-            SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY),
-            SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP),
-            SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN));
-        if (!sandbox.menu.open && sandbox.furnish < 0)
-          dirty |= sandbox.pan(u, v, wasTitle ? 0 : dt);
-        else if (!sandbox.menu.open)
-          dirty |= sandbox.move((u > 0) - (u < 0), (v > 0) - (v < 0), start);
+      if (sandbox.picker.page) {
+        if (pad)
+          dirty |= sandbox.picker.move(
+              speed(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX),
+                    0, 0),
+              speed(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY),
+                    0, 0),
+              SDL_min(dt, 100u));
+      } else {
+        int previousPhase = sandbox.phase;
+        if (sandbox.advance(SDL_min(dt, 100u))) {
+          for (int frame = previousPhase + 1; frame <= sandbox.phase; ++frame)
+            doorAudio.cue(sandbox.sequence(frame));
+          dirty = true;
+        }
+        dirty |= sandbox.tickOffices(SDL_min(dt, 100u));
+        if ((sandbox.furnish < 0 ||
+             sandbox.hall.mode == FreeBuild::Hall::Placing ||
+             sandbox.staff[sandbox.furnish].stage < 0) &&
+            pad && sandbox.busy < 0 && sandbox.edit < 0) {
+          dirty |= sandbox.point(
+              speed(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX),
+                    0, 0),
+              speed(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY),
+                    0, 0),
+              SDL_min(dt, 100u));
+          int u = speed(
+              SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX),
+              SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT),
+              SDL_GameControllerGetButton(pad,
+                                          SDL_CONTROLLER_BUTTON_DPAD_RIGHT));
+          int v = speed(
+              SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY),
+              SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP),
+              SDL_GameControllerGetButton(pad,
+                                          SDL_CONTROLLER_BUTTON_DPAD_DOWN));
+          if (!sandbox.menu.open && sandbox.furnish < 0)
+            dirty |= sandbox.pan(u, v, wasTitle ? 0 : dt);
+          else if (!sandbox.menu.open)
+            dirty |= sandbox.move((u > 0) - (u < 0), (v > 0) - (v < 0), start);
+        }
       }
       if (dirty) {
         renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);

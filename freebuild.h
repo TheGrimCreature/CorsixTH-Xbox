@@ -1,6 +1,6 @@
 #pragma once
-#include "menu.h"
 #include "people.h"
+#include "picker.h"
 #include "reception.h"
 
 // Room minimums and floor IDs follow Lua/rooms/{gp,pharmacy,ward}.lua.
@@ -8,12 +8,23 @@
 // immutable.
 struct FreeBuild {
   struct Room {
-    int x, y, size, type;
+    int x, y;
+    RoomSize size;
+    int type;
     int door = -1;
     Uint32 windows = 0;
   };
   Room rooms[256]{};
-  int count = 0, x = 0, y = 0, type = 0, extra = 0;
+  int count = 0, x = 0, y = 0, type = 0;
+  bool planning = false;
+  RoomSize dimensions{4};
+  int minimum() const { return type == 2 ? 6 : 4; }
+  void chooseRoom(int kind) {
+    type = kind;
+    planning = false;
+    dimensions = RoomSize(minimum());
+    picker.show(Picker::Dimensions);
+  }
   bool active = false, started = false;
   uint8_t tiles[128 * 128][3]{};
   Camera mapView;
@@ -31,18 +42,24 @@ struct FreeBuild {
   };
   // Walk the perimeter in order, excluding corners.
   static Edge edge(Room r, int pos) {
-    int n = r.size - 2, s = pos / n, i = 1 + pos % n;
-    int first = r.y * 128 + r.x, last = first + (r.size - 1) * 129;
-    switch (s) {
-      case 0:
-        return {first + 128 * (r.size - 1) + i, first + 128 * r.size + i};
-      case 1:
-        return {last - i * 128, last - i * 128 + 1};
-      case 2:
-        return {first + r.size - 1 - i, first + r.size - 1 - i - 128};
-      default:
-        return {first + i * 128, first + i * 128 - 1};
+    int w = r.size.w, h = r.size.h;
+    int first = r.y * 128 + r.x, last = first + w - 1 + 128 * (h - 1);
+    if (pos < w - 2) {
+      int t = first + 128 * (h - 1) + pos + 1;
+      return {t, t + 128};
     }
+    pos -= w - 2;
+    if (pos < h - 2) {
+      int t = last - 128 * (pos + 1);
+      return {t, t + 1};
+    }
+    pos -= h - 2;
+    if (pos < w - 2) {
+      int t = first + w - 2 - pos;
+      return {t, t - 128};
+    }
+    int t = first + 128 * (pos - (w - 2) + 1);
+    return {t, t - 1};
   }
   // GP editor state. Room indices are stable while the editor is active.
   Office offices[256];
@@ -52,15 +69,303 @@ struct FreeBuild {
   Consultation consult;
   HospitalMenu menu;
   Reception reception;
-  bool equip(int i) {
-    if (i < 0 || i >= count || reception.trips[i].active() || clinics[i].origin)
-      return false;
-    auto r = rooms[i];
-    if (r.type != 1 && r.type != 3) return false;
-    if (!clinics[i].setup(r.type, r.size, entry(r, r.door))) return false;
-    doorAudio.play(7);
-    return true;
+  Picker picker;
+  bool transparent = false;
+  static constexpr int equipment = 4, clinicStaff = 5;
+  int placing = 0, placeRoom = -1, dir = 0;
+  void pickObjects() {
+    planning = false;
+    int i = furnish >= 0 ? furnish : selected();
+    if (i >= 0 && reception.trips[i].active()) return;
+    picker.show(i < 0                ? Picker::Corridor
+                : rooms[i].type == 0 ? Picker::OfficeList
+                : rooms[i].type == 2 ? Picker::Ward
+                                     : Picker::ClinicList,
+                i);
   }
+  void pickButton(int b) {
+    auto page = picker.page;
+    if (page == Picker::Dimensions) {
+      int low = minimum();
+      if (b == SDL_CONTROLLER_BUTTON_DPAD_LEFT && dimensions.w > low)
+        --dimensions.w;
+      if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT && dimensions.w < 8)
+        ++dimensions.w;
+      if (b == SDL_CONTROLLER_BUTTON_DPAD_DOWN && dimensions.h > low)
+        --dimensions.h;
+      if (b == SDL_CONTROLLER_BUTTON_DPAD_UP && dimensions.h < 8)
+        ++dimensions.h;
+      if (b == SDL_CONTROLLER_BUTTON_A || b == SDL_CONTROLLER_BUTTON_B) {
+        planning = b == SDL_CONTROLLER_BUTTON_A;
+        picker.page = Picker::Closed;
+      }
+      return;
+    }
+    int row = picker.row, i = picker.room;
+    if (b == SDL_CONTROLLER_BUTTON_DPAD_UP ||
+        b == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
+      picker.row = (row + picker.rows() +
+                    (b == SDL_CONTROLLER_BUTTON_DPAD_DOWN ? 1 : -1)) %
+                   picker.rows();
+      return;
+    }
+    if (b == SDL_CONTROLLER_BUTTON_B || b == SDL_CONTROLLER_BUTTON_START) {
+      picker.page = Picker::Closed;
+      return;
+    }
+    if (b != SDL_CONTROLLER_BUTTON_A) return;
+    doorAudio.menuClick();
+    if (page == Picker::Pause) {
+      if (row == 2) {
+        reception.fastNeeds = !reception.fastNeeds;
+        return;
+      }
+      if (row == 1) {
+        home();
+        focus();
+      }
+    } else if (page == Picker::Rooms) {
+      chooseRoom(row);
+      return;
+    } else if (page == Picker::Corridor) {
+      if (!row)
+        reception.editing = true;
+      else if (row == 1)
+        reception.benching = true;
+      else
+        placing = row - 1;
+      placeRoom = -1;
+      dir = 0;
+    } else if (page == Picker::OfficeList && row < 6) {
+      if (reception.trips[i].active()) return;
+      if (furnish < 0) enterOffice();
+      staff[i].stage = -1;
+      choice = row;
+      rotation = 0;
+      alignPointer();
+    } else {
+      if (reception.trips[i].active()) return;
+      if (page == Picker::ClinicList && row < 2) {
+        if (row == 0 && clinics[i].origin) return;
+        placing = row == 0 ? equipment : clinicStaff;
+        placeRoom = i;
+        dir = 0;
+      } else {
+        if (furnish >= 0) {
+          officeButton(SDL_CONTROLLER_BUTTON_B);
+          focus();
+        }
+        placing = page == Picker::OfficeList ? Comfort::Radiator
+                  : page == Picker::Ward     ? row + 2
+                                             : row;
+        placeRoom = i;
+        dir = 0;
+      }
+    }
+    picker.page = Picker::Closed;
+  }
+  bool wallAt(int t, int d) const {
+    int n = t + Reception::delta(d), layer = d % 2 ? 2 : 1;
+    int wall = tiles[SDL_max(t, n)][layer];
+    return wall != doorCode && (wall || !People::linked(t, n - t));
+  }
+  bool validExtra(int t) const {
+    auto& rec = reception;
+    auto& c = rec.comfort;
+    if (c.kind[t] || rec.occupied(t) || rec.homePath[t] || rec.approach[t] ||
+        selected() != placeRoom)
+      return false;
+    if (placeRoom >= 0) {
+      auto r = rooms[placeRoom];
+      int p = local(r, x, y);
+      if (rec.trips[placeRoom].active() || entry(r, r.door) == p ||
+          offices[placeRoom].at(p) >= 0)
+        return false;
+      auto test = clinics[placeRoom];
+      int door = entry(r, r.door);
+      test.inflation = r.type == 3;
+      if (placing == clinicStaff) {
+        if (test.staffed) return false;
+        test.staffed = true;
+        test.tile = test.next = test.goal = p;
+        return test.fits(r.size, door);
+      }
+      if (placing == equipment) {
+        if (test.origin || !p) return false;
+        test.origin = p;
+        if (!test.fits(r.size, door)) return false;
+        auto floor = test.layout();
+        for (int k = 0; k < 64; k++)
+          if (Office::inside(k, r.size) && floor.at(k) >= 0 &&
+              !floor.plants.has(k) && c.kind[r.x + k % 8 + 128 * (k / 8)])
+            return false;
+        return true;
+      }
+      if (placing == Comfort::Radiator)
+        return wallAt(t, dir) && (!test.origin || test.layout().at(p) < 0);
+      if (test.staffed && (test.tile == p || test.next == p || test.goal == p))
+        return false;
+      test.plants.set(p, true);
+      return test.fits(r.size, door);
+    }
+    if (!rec.clear(*this, t)) return false;
+    if (placing == Comfort::Radiator) return wallAt(t, dir);
+    if (placing == Comfort::Machine) {
+      int front = t + Reception::delta(dir);
+      if (!rec.clear(*this, front) || rec.approach[front] || c.kind[front] ||
+          !canStep(t, front))
+        return false;
+    }
+    return valid({x, y, 1, 0});
+  }
+  void eraseExtra(int t, int i) {
+    auto& c = reception.comfort;
+    if (c.kind[t] == Comfort::Machine)
+      --reception.approach[t + Reception::delta(c.face[t])];
+    if (c.kind[t] == Comfort::Plant) {
+      c.plant(t, -1);
+      if (i >= 0) {
+        int p = local(rooms[i], t % 128, t / 128);
+        if (rooms[i].type)
+          clinics[i].plants.set(p, false);
+        else
+          offices[i].plants.set(p, false);
+      }
+    }
+    c.kind[t] = 0;
+  }
+  void placeButton(int b) {
+    int t = y * 128 + x;
+    auto& rec = reception;
+    auto& c = rec.comfort;
+    if (b == SDL_CONTROLLER_BUTTON_B) {
+      placing = 0;
+      placeRoom = -1;
+      return;
+    }
+    if (b == SDL_CONTROLLER_BUTTON_X && placing < equipment &&
+        placing != Comfort::Plant)
+      dir = (dir + 1) % 4;
+    if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER && placing == clinicStaff) {
+      auto& clinic = clinics[placeRoom];
+      if (!rec.trips[placeRoom].active() && !clinic.returning) {
+        clinic.staffed = false;
+        clinic.units = clinic.pause = 0;
+      }
+      return;
+    }
+    if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER && selected() == placeRoom &&
+        !rec.sodaAt[t] && (placeRoom < 0 || !rec.trips[placeRoom].active()))
+      eraseExtra(t, placeRoom);
+    if (b != SDL_CONTROLLER_BUTTON_A || !validExtra(t)) return;
+    if (placing >= equipment) {
+      auto& clinic = clinics[placeRoom];
+      auto r = rooms[placeRoom];
+      clinic.inflation = r.type == 3;
+      if (placing == equipment)
+        clinic.origin = local(r, x, y);
+      else {
+        clinic.staffed = true;
+        clinic.tile = clinic.next = clinic.goal = local(r, x, y);
+        clinic.pause = 800;
+      }
+      clinic.seed += t;
+      doorAudio.play(placing == equipment ? 7 : 6);
+      placing = 0;
+      placeRoom = -1;
+      return;
+    }
+    c.kind[t] = placing;
+    c.face[t] = dir;
+    if (placing == Comfort::Plant) {
+      c.plant(t, 1);
+      if (placeRoom >= 0)
+        clinics[placeRoom].plants.set(local(rooms[placeRoom], x, y), true);
+    }
+    if (placing == Comfort::Machine) ++rec.approach[t + Reception::delta(dir)];
+    doorAudio.play(7);
+  }
+  void extraHUD() const {
+    int t = y * 128 + x;
+    auto& c = reception.comfort;
+    const char* names[] = {
+        "",
+        "Drinks machine",
+        "Plant",
+        "Radiator",
+        "Equipment",
+        placeRoom >= 0 && rooms[placeRoom].type == 1 ? "Nurse" : "Doctor"};
+    const char* dirs[] = {"North", "East", "South", "West"};
+    bool ok = validExtra(t);
+    HospitalMenu::box(32, 390, 576, 64, 0x102437);
+    HospitalMenu::label(44, 397, names[placing], 0xffdd89);
+    if (placing < equipment && placing != Comfort::Plant)
+      HospitalMenu::label(290, 397, dirs[dir], 0xffffff);
+    HospitalMenu::label(419, 397,
+                        placing == clinicStaff && clinics[placeRoom].staffed
+                            ? "Staffed"
+                        : ok        ? "A Place"
+                        : c.kind[t] ? "Occupied"
+                                    : "Blocked",
+                        ok ? 0x84ffbc : 0xff9999);
+    HospitalMenu::label(
+        44, 425,
+        placing == clinicStaff      ? "A Place   White Unstaff   B Cancel"
+        : placing == equipment      ? "A Install   B Cancel"
+        : placing == Comfort::Plant ? "White Remove   B Done"
+                                    : "X Rotate   White Remove   B Done",
+        0xffffff);
+  }
+  void toolbar() const {
+    const auto& c = reception.comfort;
+    auto piece = [](int x, int id) {
+      officeArt.paint(screen, {32, 406, 576, 48}, 32 + x, 406, 243 + id, 0,
+                      false);
+    };
+    piece(0, 1);
+    piece(40, 3);
+    piece(206, 4);
+    piece(248, 6);
+    piece(285, 8);
+    piece(322, 10);
+    piece(364, 12);
+    for (int x = 377; x < 563; x += 10) piece(x, 13);
+    piece(563, 14);
+    char s[60];
+    auto label = HospitalMenu::label;
+    SDL_snprintf(s, sizeof s, "%02d/%02d", c.day, c.month);
+    HospitalMenu::box(78, 413, 89, 17, 0x102437);
+    label(86, 416, "Free play", 0xffe7a8, 1);
+    HospitalMenu::box(178, 422, 51, 18, 0x25435a);
+    label(184, 426, s, 0xfff9de, 1);
+    HospitalMenu::box(88, 435, 65, 13,
+                      reception.arrivals ? 0x136249 : 0x913425);
+    label(94, 436, reception.arrivals ? "Open" : "Closed", 0xffffff, 1);
+    int count = 0, h = 0, t = 0, w = 0, l = 0;
+    auto add = [&](const Needs& n) {
+      count++;
+      h += n.happy;
+      t += n.thirst;
+      w += n.warmth;
+      l += n.loo;
+    };
+    for (auto& d : reception.desks)
+      for (int j = 0; j < d.count; j++) add(d.needs[j]);
+    for (int i = 0; i < Reception::endWait; i++)
+      if ((i < 256 || i >= Reception::firstWait) && reception.trips[i].active())
+        add(reception.trips[i].needs);
+    HospitalMenu::box(408, 412, 184, 35, 0x123045);
+    if (count) {
+      SDL_snprintf(s, sizeof s, "Happy %d  Thirst %d", h / count / 1000,
+                   t / count / 1000);
+      label(415, 416, s, 0xffed91, 1);
+      SDL_snprintf(s, sizeof s, "Heat %dC  Toilet %d", w / count / 2000,
+                   l / count / 1000);
+      label(415, 431, s, 0xc2ffff, 1);
+    } else
+      label(415, 423, "No patients", 0xffffff, 1);
+  }
+
   HospitalMenu officePointer;
   void alignPointer() {
     officePointer.x = (320 + 32 * (x - y) - cx) * 1000;
@@ -73,8 +378,8 @@ struct FreeBuild {
         return false;
       int a = cx + officePointer.px() - 320, b = cy + officePointer.py() - 240;
       auto r = rooms[furnish];
-      x = SDL_max(r.x, SDL_min(r.x + r.size - 1, (2 * b + a + 32) / 64));
-      y = SDL_max(r.y, SDL_min(r.y + r.size - 1, (2 * b - a + 32) / 64));
+      x = SDL_max(r.x, SDL_min(r.x + r.size.w - 1, (2 * b + a + 32) / 64));
+      y = SDL_max(r.y, SDL_min(r.y + r.size.h - 1, (2 * b - a + 32) / 64));
       return true;
     }
     if (!menu.move(u, v, dt)) return false;
@@ -165,10 +470,12 @@ struct FreeBuild {
         redraw = true;
         continue;
       }
-      if (gp.stage < 0 && !clinics[i].origin) continue;
+      if (gp.stage < 0 && !clinics[i].ready()) continue;
       auto r = rooms[i];
-      gp.audible = abs((r.x - r.y) * 32 - cx) < 320 + r.size * 32 &&
-                   abs((r.x + r.y + r.size - 1) * 16 - cy) < 300 + r.size * 16;
+      gp.audible =
+          abs((r.x - r.y) * 32 - cx) < 320 + SDL_max(r.size.w, r.size.h) * 32 &&
+          abs((r.x + r.y - 1) * 16 + (r.size.w + r.size.h) * 8 - cy) <
+              300 + SDL_max(r.size.w, r.size.h) * 16;
       int before = gp.stage, frame = gp.frame;
       bool visiting = i == furnish && consult.active() && !hall.walking();
       if (i == furnish && hall.walking()) {
@@ -244,6 +551,12 @@ struct FreeBuild {
     auto r = rooms[furnish];
     if (test.items[kind()].pos >= 0) return false;
     test.items[kind()] = candidate();
+    for (int j = 0; j < (kind() ? 1 : 3); j++) {
+      int pos = Office::solid(kind(), candidate(), j);
+      if (Office::inside(pos, r.size) &&
+          reception.comfort.kind[r.x + pos % 8 + 128 * (r.y + pos / 8)])
+        return false;
+    }
     return test.valid(r.size, entry(r, r.door));
   }
   void enterOffice() {
@@ -298,17 +611,20 @@ struct FreeBuild {
     auto& o = offices[furnish];
     switch (button) {
       case SDL_CONTROLLER_BUTTON_X:
-        choice = (choice + 1) % 6;
-        rotation = 0;
-        break;
-      case SDL_CONTROLLER_BUTTON_Y:
         if (int k = o.at(cursor()); k >= 0 && k < 3) {
           auto r = rooms[furnish];
           Office test = o;
           // Cycle past wall-facing or obstructed approaches.
           for (int n = 1; n <= 3; n++) {
             test.items[k].dir = (o.items[k].dir + n) % 4;
-            if (test.valid(r.size, entry(r, r.door))) {
+            bool clear = true;
+            for (int j = 0; j < (k ? 1 : 3); j++) {
+              int p = Office::solid(k, test.items[k], j);
+              if (Office::inside(p, r.size) &&
+                  reception.comfort.kind[r.x + p % 8 + 128 * (r.y + p / 8)])
+                clear = false;
+            }
+            if (clear && test.valid(r.size, entry(r, r.door))) {
               o = test;
               choice = k;
               rotation = o.items[k].dir;
@@ -321,13 +637,20 @@ struct FreeBuild {
         break;
       case SDL_CONTROLLER_BUTTON_A:
         if (allowed()) {
-          o.items[kind()] = candidate();
+          if (kind() == 3) {
+            int t = x + 128 * y;
+            o.plants.set(cursor(), true);
+            reception.comfort.kind[t] = Comfort::Plant;
+            reception.comfort.plant(t, 1);
+          } else
+            o.items[kind()] = candidate();
           doorAudio.play(kind() == 4 ? 6 : 7);
           gp.start(o, rooms[furnish].size);
         }
         break;
       case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: {
         int k = o.at(cursor());
+        if (k == 3) eraseExtra(x + 128 * y, furnish);
         if (k >= 0) o.items[k] = Office::Item{};
         break;
       }
@@ -340,8 +663,55 @@ struct FreeBuild {
         break;
     }
   }
+  void paintInterior(SDL_Surface* dst, SDL_Rect clip, Room r, int cameraX,
+                     int cameraY, int depth) const {
+    int left = 320 + (r.x - r.y) * 32 - cameraX;
+    int top = 224 + (r.x + r.y) * 16 - cameraY;
+    int w = r.size.w, h = r.size.h;
+    if (left + w * 32 + 128 <= clip.x ||
+        left - h * 32 - 128 >= clip.x + clip.w ||
+        top + (w + h) * 16 + 64 <= clip.y || top - 160 >= clip.y + clip.h)
+      return;
+    // Rectangles have staggered ends. Split only the drawing clip, never
+    // a sprite's world position. Each pixel belongs to exactly one pass.
+    if (w != h) {
+      int start = clip.x, end = clip.x + clip.w;
+      int centre = left + 32 * (w > h ? depth - h : w - depth);
+      if (depth != w) end = SDL_min(end, centre + 16);
+      if (depth != h) start = SDL_max(start, centre - 16);
+      if (end <= start) return;
+      clip.x = start;
+      clip.w = end - start;
+    }
+    for (int d = 0; d < w + h - 1; ++d) {
+      for (int u = SDL_max(0, d - h + 1); u <= d && u < w; ++u) {
+        int v = d - u;
+        int px = left + (u - v) * 32;
+        if (px + 144 <= clip.x || px - 144 >= clip.x + clip.w) continue;
+        paintOffice(dst, clip, r.x + u + 128 * (r.y + v), px, top + d * 16);
+      }
+    }
+  }
   void paintOffice(SDL_Surface* dst, SDL_Rect clip, int t, int px,
                    int py) const {
+    // Match the placed sprite's tile, pixel origin, flip and wall depth.
+    if (t == x + 128 * y && !picker.page && !menu.open) {
+      if (placing && validExtra(t)) {
+        if (placing == clinicStaff)
+          officeArt.paint(dst, clip, px, py,
+                          Clinic::idleArt(rooms[placeRoom].type == 3), 0,
+                          false);
+        else if (placing == equipment)
+          Clinic::paintMachine(dst, clip, px, py, rooms[placeRoom].type == 3);
+        else
+          Comfort::sprite(dst, clip, px, py, placing, dir);
+      } else if (reception.benching && reception.benchValid(*this, t)) {
+        Reception::paintBench(dst, clip, px, py, reception.facing);
+      } else if (reception.editing && reception.selected(t) < 0 &&
+                 reception.valid(*this, t, reception.direction)) {
+        Reception::paintDesk(dst, clip, px, py, reception.direction);
+      }
+    }
     hall.paint(consult, dst, clip, t, px, py);
     reception.paint(dst, clip, t, px, py);
     int i = owner[t] - 1;
@@ -358,9 +728,9 @@ struct FreeBuild {
     bool running = gp.stage >= 0;
     for (int k = 0; k <= 4; k++) {
       auto a = o.items[k];
-      bool ghost =
-          i == furnish && !running && k == kind() && a.pos < 0 && allowed();
-      if (ghost) a = candidate();
+      bool preview = i == furnish && !running && !picker.page && k == kind() &&
+                     a.pos < 0 && allowed();
+      if (preview) a = candidate();
       if (a.pos < 0) continue;
       int id = k == 4   ? 17 + 11 * a.dir
                : k == 3 ? 6
@@ -399,7 +769,7 @@ struct FreeBuild {
             // East/west use sprites span two tiles. On the last row the
             // south wall is drawn between those tiles in diagonal order.
             // Sort at the earlier tile, keeping the retail pixel origin.
-            if (a.pos / 8 == r.size - 1 && (a.dir == 1 || a.dir == 3)) {
+            if (a.pos / 8 == r.size.h - 1 && (a.dir == 1 || a.dir == 3)) {
               anchor = SDL_min(a.pos, use);
               dx = 32 * (origin - anchor);
               dy = 16 * (origin - anchor);
@@ -408,7 +778,7 @@ struct FreeBuild {
         }
       }
       if (p == anchor)
-        officeArt.paint(dst, clip, px + dx, py + dy, id, f, flip, ghost);
+        officeArt.paint(dst, clip, px + dx, py + dy, id, f, flip);
     }
     if (guest.walking() && p == guest.tile) guest.paintWalk(dst, clip, px, py);
   }
@@ -462,7 +832,7 @@ struct FreeBuild {
                  consult.patient ? "FEMALE PATIENT    A ADMIT"
                                  : "MALE PATIENT      A ADMIT",
                  green);
-        drawText(screen, 48, 428, "X PATIENT   Y PLACE   START EDIT   B DONE",
+        drawText(screen, 48, 428, "X PATIENT   Y PLACE   BLACK PICK   B DONE",
                  white);
       }
       return;
@@ -482,7 +852,7 @@ struct FreeBuild {
              : o.items[kind()].pos >= 0 ? "ALREADY PLACED"
                                         : "BLOCKED",
              ok ? green : red);
-    drawText(screen, 48, 402, "X ITEM   Y ROTATE   WHITE REMOVE", white);
+    drawText(screen, 48, 402, "X ROTATE   BLACK PICK   WHITE REMOVE", white);
     drawText(screen, 48, 428,
              o.ready() && o.items[4].pos >= 0
                  ? "START RESUME            B DONE"
@@ -606,70 +976,111 @@ struct FreeBuild {
            px - 32, py - 52, step >= 34);
   }
 
-  int size() const { return (type == 2 ? 6 : 4) + extra; }
   Room plan() const {
-    int half = (size() - 1) / 2;
-    return {x - half, y - half, size(), type};
+    RoomSize dim = planning ? dimensions : RoomSize(minimum());
+    return {x - (dim.w - 1) / 2, y - (dim.h - 1) / 2, dim, type};
   }
   int selected() const {
     for (int i = 0; i < count; ++i) {
       auto r = rooms[i];
-      if (x >= r.x && x < r.x + r.size && y >= r.y && y < r.y + r.size)
+      if (x >= r.x && x < r.x + r.size.w && y >= r.y && y < r.y + r.size.h)
         return i;
     }
     return -1;
   }
   static bool contains(Room r, int t) {
-    return t % 128 >= r.x && t % 128 < r.x + r.size && t / 128 >= r.y &&
-           t / 128 < r.y + r.size;
+    return t % 128 >= r.x && t % 128 < r.x + r.size.w && t / 128 >= r.y &&
+           t / 128 < r.y + r.size.h;
   }
   bool corridor(int t) const {
     auto c = People::cell(t);
     return !(c[5] & 1) && !(c[7] & 16) && !tiles[t][0] &&
-           !reception.centres[t] && !reception.bench[t];
+           !reception.centres[t] && !reception.bench[t] &&
+           (!reception.comfort.kind[t] ||
+            reception.comfort.kind[t] == Comfort::Radiator);
   }
   bool usable(Edge e) const {
-    return !reception.occupied(e.outside) && corridor(e.outside) &&
+    return !reception.approach[e.outside] &&
+           !reception.comfort.kind[e.outside] &&
+           !reception.occupied(e.outside) && corridor(e.outside) &&
            !People::cell(e.outside)[1] &&
            People::linked(e.inside, e.outside - e.inside);
   }
   int pickDoor(Room r) const {
-    int n = 4 * (r.size - 2);
+    int n = r.size.slots();
     for (int j = 0; j < n; j++) {
-      int p = (j + r.size / 2 - 1) % n;
+      int p = (j + r.size.w / 2 - 1) % n;
       if (usable(edge(r, p))) return p;
     }
     return -1;
   }
-  bool valid(Room r) const {
-    if (count >= 256 || r.x < 1 || r.y < 1 || r.x + r.size >= 127 ||
-        r.y + r.size >= 127)
-      return false;
+  // Preview and confirmation share this check. Keep local obstructions
+  // separate from failures such as cutting off a corridor or having no door.
+  bool valid(Room r, Uint8* blocked = nullptr) const {
+    int w = r.size.w, h = r.size.h;
+    if (w < 1 || h < 1 || w > 8 || h > 8) return false;
+    Uint8 localMask[64]{};
+    auto mask = blocked ? blocked : localMask;
+    if (blocked) memset(blocked, 0, 64);
     const int dirs[] = {1, -1, 128, -128};
     int adjacent[32], length = 0;
-    for (int j = 0; j < r.size; ++j)
-      for (int i = 0; i < r.size; ++i) {
-        int t = (r.y + j) * 128 + r.x + i;
+    bool conflict = false;
+    for (int j = 0; j < h; ++j)
+      for (int i = 0; i < w; ++i) {
+        int u = r.x + i, v = r.y + j;
+        if (u < 1 || v < 1 || u >= 126 || v >= 126) {
+          mask[8 * j + i] = 1;
+          conflict = true;
+          if (!blocked) return false;
+          continue;
+        }
+        int t = v * 128 + u;
         auto c = People::cell(t);
-        if (reception.homePath[t] || reception.approach[t] ||
-            reception.occupied(t) || !corridor(t) || (c[5] & 2) || c[1])
-          return false;
+        if (reception.comfort.kind[t] || reception.homePath[t] ||
+            reception.approach[t] || reception.occupied(t) || !corridor(t) ||
+            (c[5] & 2) || c[1]) {
+          mask[8 * j + i] = 1;
+          conflict = true;
+          if (!blocked) return false;
+        }
+      }
+    for (int i = 0; i < count; ++i) {
+      int t = edge(rooms[i], rooms[i].door).outside;
+      if (contains(r, t)) {
+        mask[local(r, t % 128, t / 128)] = 1;
+        conflict = true;
+        if (!blocked) return false;
+      }
+    }
+    for (int j = 0; j < h; ++j)
+      for (int i = 0; i < w; ++i) {
+        int p = j * 8 + i;
+        if (mask[p]) continue;
+        int t = (r.y + j) * 128 + r.x + i;
         for (int d : dirs) {
           int next = t + d;
           bool linked = People::linked(t, d);
           if (contains(r, next)) {
-            if (!linked) return false;
+            int q = local(r, next % 128, next / 128);
+            if (!linked && !mask[q]) {
+              // Both cells are usable floor but an internal wall divides them.
+              mask[p] = mask[q] = 1;
+              conflict = true;
+            }
             continue;
           }
-          if (!linked) continue;  // existing outer wall
+          if (!linked) continue;
           auto other = People::cell(next);
-          if ((other[7] & 16) && !(other[5] & 1)) return false;  // entrance
+          if ((other[7] & 16) && !(other[5] & 1)) {
+            mask[p] = 1;
+            conflict = true;
+          }
           if (corridor(next)) adjacent[length++] = next;
         }
       }
-    for (int i = 0; i < count; ++i)
-      if (contains(r, edge(rooms[i], rooms[i].door).outside)) return false;
-    if (!length || (r.size > 1 && pickDoor(r) < 0)) return false;
+    if (conflict) return false;
+    if (w > 1 && count >= 256) return false;
+    if (!length || (r.size.w > 1 && pickDoor(r) < 0)) return false;
     // A room can replace floor only if every remaining approach that was
     // connected through that floor can still reach every other approach.
     static uint8_t seen[16384];
@@ -700,8 +1111,10 @@ struct FreeBuild {
     Uint32 bit = 1u << slot;
     if ((!usable(e) && !(r.windows & bit)) || slot == r.door) return false;
     if (door) {
-      if ((clinics[edit].origin &&
-           !clinics[edit].fits(r.size, entry(r, slot))) ||
+      if (reception.comfort.kind[e.inside] ||
+          reception.comfort.kind[e.outside] || reception.approach[e.outside])
+        return false;
+      if ((r.type && !clinics[edit].fits(r.size, entry(r, slot))) ||
           (r.windows & bit) || !offices[edit].valid(r.size, entry(r, slot)))
         return false;
       r.door = slot;
@@ -716,27 +1129,30 @@ struct FreeBuild {
     for (int k = 0; k < count; ++k) {
       auto r = rooms[k];
       int first = r.y * 128 + r.x;
-      for (int i = 0; i < r.size; ++i) {
-        for (int j = 0; j < r.size; ++j) {
+      for (int i = 0; i < r.size.w; ++i) {
+        for (int j = 0; j < r.size.h; ++j) {
           if (r.type != 2) owner[first + i + 128 * j] = k + 1;
           tiles[first + i + 128 * j][0] = r.type == 2   ? 21
                                           : r.type == 3 ? 17
                                                         : 18 + r.type;
         }
-        int wall = r.type == 3 ? 86 : 82;
+      }
+      int wall = r.type == 3 ? 86 : 82;
+      // The room on the near side owns the visible shared wall.
+      for (int i = 0; i < r.size.w; ++i) {
         tiles[first + i][1] = wall;
-        tiles[first + 128 * i][2] = wall + 1;
-        // The visible face belongs to the room on the near side.
-        // Never cover its interior with a neighbour's exterior.
-        if (!tiles[first + 128 * r.size + i][1])
-          tiles[first + 128 * r.size + i][1] = wall + 8;
-        if (!tiles[first + r.size + 128 * i][2])
-          tiles[first + r.size + 128 * i][2] = wall + 9;
+        auto& foreground = tiles[first + 128 * r.size.h + i][1];
+        if (!foreground) foreground = wall + 8;
+      }
+      for (int j = 0; j < r.size.h; ++j) {
+        tiles[first + 128 * j][2] = wall + 1;
+        auto& foreground = tiles[first + r.size.w + 128 * j][2];
+        if (!foreground) foreground = wall + 9;
       }
     }
     for (int k = 0; k < count; ++k) {
       auto r = rooms[k];
-      for (int p = 0; p < 4 * (r.size - 2); ++p) {
+      for (int p = 0; p < r.size.slots(); ++p) {
         auto e = edge(r, p);
         if (p == r.door)
           tiles[e.tile()][e.layer()] = doorCode;
@@ -747,6 +1163,7 @@ struct FreeBuild {
     cacheValid = false;
   }
   bool place() {
+    doorAudio.menuClick(true);
     Room r = plan();
     if (!valid(r)) return false;
     r.door = pickDoor(r);
@@ -755,12 +1172,17 @@ struct FreeBuild {
     staff[count].seed += count * 91;
     offices[count] = Office{};
     rooms[count++] = r;
+    planning = false;
     rebuild();
     return true;
   }
   bool remove() {
     int index = selected();
     if (index < 0 || busy >= 0 || reception.trips[index].active()) return false;
+    auto old = rooms[index];
+    for (int j = 0; j < old.size.h; j++)
+      for (int k = 0; k < old.size.w; k++)
+        eraseExtra(old.x + k + 128 * (old.y + j), index);
     rooms[index] = rooms[--count];
     offices[index] = offices[count];
     staff[index] = staff[count];
@@ -821,12 +1243,13 @@ struct FreeBuild {
       return;
     }
     Room r = rooms[furnish >= 0 ? furnish : edit];
-    cx = (r.x - r.y) * 32;
-    cy = (r.x + r.y + r.size - 1) * 16 - 10;
+    cx = (r.x - r.y) * 32 + (r.size.w - r.size.h) * 16;
+    cy = (r.x + r.y - 1) * 16 + (r.size.w + r.size.h) * 8 - 10;
   }
   void begin() {
     active = true;
     if (!started) {
+      reception.comfort.init();
       home();
       started = true;
     }
@@ -854,15 +1277,22 @@ struct FreeBuild {
     y = SDL_min(126, SDL_max(1, y + v));
     if (furnish >= 0) {
       auto r = rooms[furnish];
-      x = SDL_max(r.x, SDL_min(x, r.x + r.size - 1));
-      y = SDL_max(r.y, SDL_min(y, r.y + r.size - 1));
+      x = SDL_max(r.x, SDL_min(x, r.x + r.size.w - 1));
+      y = SDL_max(r.y, SDL_min(y, r.y + r.size.h - 1));
     }
     focus();
     alignPointer();
     return true;
   }
   void draw() const {
+    if (picker.page) {
+      picker.draw(*this);
+      return;
+    }
     if (!menu.open) drawLayout();
+    if (!planning && !menu.open && !placing && !reception.editing &&
+        !reception.benching && furnish < 0 && edit < 0 && busy < 0)
+      toolbar();
     int i = selected();
     if (furnish >= 0 && staff[furnish].stage < 0)
       officePointer.draw(reception, type, false);
@@ -870,6 +1300,10 @@ struct FreeBuild {
       menu.draw(reception, type, i >= 0 && !reception.trips[i].active());
   }
   void drawLayout() const {
+    if (placing) {
+      extraHUD();
+      return;
+    }
     if (reception.benching) {
       reception.benchHUD(*this);
       return;
@@ -882,9 +1316,13 @@ struct FreeBuild {
       officeHUD();
       return;
     }
-    int index = selected();
+    int index = planning ? -1 : selected();
     Room r = index >= 0 ? rooms[index] : plan();
-    bool ready = index < 0 && valid(r);
+    Uint8 blocked[64]{};
+    bool ready = planning && valid(r, blocked);
+    bool anyBlocked = false;
+    for (auto cell : blocked) anyBlocked |= cell != 0;
+    bool whole = planning && !ready && !anyBlocked;
     Uint32 green = SDL_MapRGB(screen->format, 100, 255, 176);
     Uint32 gold = SDL_MapRGB(screen->format, 255, 202, 92);
     Uint32 white = SDL_MapRGB(screen->format, 233, 246, 255);
@@ -892,24 +1330,23 @@ struct FreeBuild {
                  : index >= 0 ? gold
                               : SDL_MapRGB(screen->format, 255, 115, 114);
     Uint32 navy = SDL_MapRGB(screen->format, 9, 27, 42);
-    // Diamond outlines use the same world projection as renderRegion.
-    if (busy < 0 && edit < 0 && (index < 0 || !reception.trips[index].active()))
-      for (int i = 0; i < r.size; ++i)
-        for (int j = 0; j < r.size; ++j) {
-          int px = 320 + 32 * (r.x + i - r.y - j) - cx,
-              py = 240 + 16 * (r.x + i + r.y + j) - cy;
-          for (int s = 0; s < 16; ++s) {
-            SDL_Rect edges[] = {{px - 2 * s - 2, py - 16 + s, 4, 2},
-                                {px + 2 * s, py - 16 + s, 4, 2},
-                                {px - 32 + 2 * s, py + s, 4, 2},
-                                {px + 30 - 2 * s, py + s, 4, 2}};
-            bool border[] = {i == 0, j == 0, j == r.size - 1, i == r.size - 1};
-            for (int e = 0; e < 4; ++e)
-              if (border[e] || (index < 0 && s % 4 == 0))
-                SDL_FillRect(screen, &edges[e], ink);
-          }
+    // th_lua_map.cpp l_map_updateblueprint uses blocks 24, 37-40 and
+    // 67 per tile. The Xbox preview draws them at full opacity.
+    if (planning) {
+      const int centre[2][2] = {{3, 2}, {1, 4}};
+      for (int j = 0; j < r.size.h; ++j)
+        for (int i = 0; i < r.size.w; ++i) {
+          int u = i - (r.size.w - 2) / 2, v = j - (r.size.h - 2) / 2;
+          int id =
+              whole || blocked[8 * j + i]
+                  ? 5
+                  : (u >= 0 && u < 2 && v >= 0 && v < 2 ? centre[v][u] : 0);
+          SDL_Rect pos = {288 + 32 * (r.x + i - r.y - j) - cx,
+                          224 + 16 * (r.x + i + r.y + j) - cy, 64, 32};
+          SDL_BlitSurface(blueprint[id], nullptr, screen, &pos);
         }
-    SDL_Rect bar = {32, 24, 576, 40}, footer = {32, 390, 576, 64};
+    }
+    SDL_Rect bar = {32, 24, 576, 40}, footer = {32, 372, 576, 82};
     SDL_FillRect(screen, &bar, navy);
     SDL_FillRect(screen, &footer, navy);
     char stats[96];
@@ -930,6 +1367,20 @@ struct FreeBuild {
       auto& job = reception.trips[i];
       if (job.active()) ++waiting[Reception::destination(job.disease)];
     }
+    if (!planning && menu.py() >= 406 && edit < 0 && busy < 0) {
+      int px = menu.px() - 32;
+      HospitalMenu::box(32, 372, 576, 34, navy);
+      HospitalMenu::label(48, 380,
+                          px < 40    ? "Hospital management"
+                          : px < 206 ? "Date and opening status"
+                          : px < 248 ? "Build room"
+                          : px < 285 ? "Corridor objects"
+                          : px < 322 ? "Toggle wall visibility"
+                          : px < 364 ? "Place reception desk"
+                                     : "Average patient needs",
+                          green);
+      return;
+    }
     if (reception.last) {
       HospitalMenu::box(32, 64, 576, 26, navy);
       SDL_snprintf(stats, sizeof stats, "%s   Rx %d   Inflator %d",
@@ -939,12 +1390,12 @@ struct FreeBuild {
     }
     if (index >= 0 && reception.trips[index].active()) {
       const auto& trip = reception.trips[index];
-      drawText(screen, 46, 402,
+      drawText(screen, 46, 382,
                r.type == 1   ? "PHARMACY"
                : r.type == 3 ? "INFLATOR"
                              : "GP OFFICE",
                white);
-      drawText(screen, 266, 402,
+      drawText(screen, 266, 382,
                trip.moving() ? "PATIENT ON WAY"
                : trip.visit.state == Consultation::Depart
                    ? (r.type              ? "WAIT FOR EXIT"
@@ -981,8 +1432,8 @@ struct FreeBuild {
       side.x += sign * 32;
       side.y += 16;
       SDL_FillRect(screen, &side, ink);
-      drawText(screen, 46, 402, "DPAD SELECT WALL", white);
-      drawText(screen, 333, 402,
+      drawText(screen, 46, 382, "DPAD SELECT WALL", white);
+      drawText(screen, 333, 382,
                door        ? "DOOR"
                : window    ? "WINDOW"
                : usable(e) ? (offices[edit].valid(r.size, entry(r, slot))
@@ -993,24 +1444,25 @@ struct FreeBuild {
       drawText(screen, 46, 428, "A MOVE DOOR   X WINDOW   B DONE", white);
       return;
     }
+    if (index < 0 && !planning) {
+      drawText(screen, 46, 382, "X BUILD ROOM    WHITE OBJECTS", white);
+      return;
+    }
     const char* names[] = {"GP OFFICE", "PHARMACY", "WARD", "INFLATOR"};
-    SDL_snprintf(line, sizeof line, "%s  %dX%d", names[r.type], r.size, r.size);
-    drawText(screen, 46, 402, line, white);
-    drawText(screen, 333, 402,
+    SDL_snprintf(line, sizeof line, "%s  %dX%d", names[r.type], r.size.w,
+                 r.size.h);
+    drawText(screen, 46, 382, line, white);
+    drawText(screen, 333, 382,
              busy >= 0 ? "DOOR IN USE"
-             : index >= 0 && clinics[index].origin
+             : index >= 0 && clinics[index].ready()
                  ? (r.type == 1 ? "NURSE READY" : "DOCTOR READY")
-             : index >= 0 && (r.type == 1 || r.type == 3)
-                 ? (r.type == 1 ? "Y EQUIP AND NURSE" : "Y EQUIP AND DOCTOR")
-             : index >= 0 ? "A  TEST DOOR"
-             : ready      ? "A  BUILD"
-                          : "BLOCKED",
+             : index >= 0 && clinics[index].origin
+                 ? (r.type == 1 ? "NEEDS NURSE" : "NEEDS DOCTOR")
+             : index >= 0 && clinics[index].staffed ? "NEEDS EQUIPMENT"
+             : index >= 0                           ? "WHITE PICKER"
+             : ready                                ? "A BUILD   B CANCEL"
+                                                    : "BLOCKED",
              ink);
-    drawText(screen, 46, 428,
-             index >= 0 && !r.type ? "Y FURNISH  BLACK MENU  WHITE REMOVE"
-             : index >= 0          ? "BLACK MENU   WHITE REMOVE   B TITLE"
-                                   : "X TYPE  Y SIZE  BLACK MENU  L3 DESK",
-             white);
   }
 };
 static FreeBuild sandbox;
