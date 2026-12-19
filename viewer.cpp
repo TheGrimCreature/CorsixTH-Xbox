@@ -185,27 +185,18 @@ static void renderRegion(SDL_Surface* target, SDL_Rect area, int cameraX,
           if (!layer && pond) id = 69;
           if (layer && (!code || code / 2 == 70))
             id = (layer == 1 && pond) ? floor : 0;
+          bool translucent = false;
           if (sandbox.active) {
-            if (layer && sandbox.furnish >= 0 &&
-                !sandbox.patientDoor(y * 128 + x, layer)) {
-              auto r = sandbox.rooms[sandbox.furnish];
-              if (layer == 1 && y == r.y + r.size && x >= r.x &&
-                  x < r.x + r.size)
-                continue;
-              if (layer == 2 && x == r.x + r.size && y >= r.y &&
-                  y < r.y + r.size)
-                continue;
-            }
             int replacement = sandbox.tiles[y * 128 + x][layer];
-            // In reception view cut away the two near walls of a GP room
-            // during a visit, retaining its working door and structural walls.
-            if (layer && sandbox.reception.editing && replacement &&
-                replacement != FreeBuild::doorCode && !id) {
-              int t = y * 128 + x, back = t - (layer == 1 ? 128 : 1);
-              int index = back >= 0 ? sandbox.owner[back] - 1 : -1;
-              if (index >= 0 && !sandbox.owner[t] &&
-                  sandbox.reception.trips[index].active())
-                continue;
+            // Visits never change wall visibility. Fade only the foreground
+            // of the office being furnished, keeping doors and shared walls.
+            if (layer && sandbox.furnish >= 0 && !id && replacement &&
+                !sandbox.tiles[y * 128 + x][0]) {
+              auto r = sandbox.rooms[sandbox.furnish];
+              translucent =
+                  layer == 1
+                      ? (y == r.y + r.size && x >= r.x && x < r.x + r.size)
+                      : (x == r.x + r.size && y >= r.y && y < r.y + r.size);
             }
             if (replacement == FreeBuild::doorCode) {
               sandbox.paintDoor(target, area, 128 * y + x, left + 32,
@@ -218,7 +209,15 @@ static void renderRegion(SDL_Surface* target, SDL_Rect area, int cameraX,
           if (!s || left + s->w <= area.x || bottom - s->h >= area.y + area.h)
             continue;
           SDL_Rect dst = {left, bottom - s->h, s->w, s->h};
+          if (translucent) {
+            SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_BLEND);
+            SDL_SetSurfaceAlphaMod(s, 96);
+          }
           SDL_BlitSurface(s, nullptr, target, &dst);
+          if (translucent) {
+            SDL_SetSurfaceAlphaMod(s, 255);
+            SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_NONE);
+          }
         }
         if (pass && sandbox.active)
           sandbox.paintOffice(target, area, 128 * y + x, left + 32,
@@ -790,6 +789,7 @@ int main() {
       for (int id = 9; id <= 10; id++) doorAudio.clips[id].position = 1;
       sandbox.officeButton(SDL_CONTROLLER_BUTTON_A);
       if (visit.state != Consultation::Waiting || visit.patient != n) return 80;
+      bool spoke = false, responded = false;
       int phases = 0;
       for (int j = 0; j < 2000 && visit.active(); j++) {
         int bit = 1 << visit.state;
@@ -811,9 +811,16 @@ int main() {
             if (SDL_SaveBMP(screen, path)) return 84;
           }
         }
+        if (visit.state == Consultation::Seated) {
+          auto& gp = sandbox.staff[0];
+          if (!gp.consulting || gp.anim < 98 || gp.anim > 105) return 131;
+          spoke |= visit.talking();
+          responded |= (gp.anim - 98) % 4 >= 2;
+        }
         phases |= bit;
         sandbox.tickOffices(33);
       }
+      if (!responded || (profile && !spoke)) return 132;
       if (phases != 4094 || visit.active() ||
           visit.completed != completed + 1 || doorAudio.clips[9].position ||
           doorAudio.clips[10].position)
@@ -964,6 +971,274 @@ int main() {
       }
       if (!together || rec.finished != 5) return 114;
       if (!sandbox.remove()) return 115;
+      // The manual selector must never constrain automatic arrivals.
+      rec.mode = 3;
+      int seen = 0, previous = 0;
+      bool repeat = false;
+      for (int k = 0; k < 120; k++) {
+        rec.arrivals = true;
+        rec.arrivalTime = 7999;
+        sandbox.tickOffices(1);
+        rec.arrivals = false;
+        if (!rec.approaching(d) ||
+            !(People::cell(rec.inbound(d).path[0])[7] & 16) || d.count != 1 ||
+            d.illness[0] < 1 || d.illness[0] > 3 ||
+            (d.illness[0] == 3 && d.patients[0]))
+          return 120;
+        seen |= 1 << d.illness[0];
+        repeat |= previous == d.illness[0];
+        previous = d.illness[0];
+        rec.undo(d);
+      }
+      if (seen != 14 || !repeat) return 121;
+      rec.editing = false;
+      SDL_FillRect(screen, nullptr, 0x406070);
+      for (int id = 0; id < 15; id++) {
+        const int poses[] = {77, 78, 78, 79,  80,  80, 80, 81,
+                             84, 94, 98, 100, 100, 99, 101};
+        const int frames[] = {0, 13, 20, 25, 0, 19, 37, 13,
+                              0, 2,  0,  0,  1, 0,  0};
+        officeArt.paint(screen, {0, 0, 640, 480}, 64 + (id % 5) * 128,
+                        110 + (id / 5) * 155, poses[id], frames[id], false);
+      }
+      if (SDL_SaveBMP(screen, "build/poses14.bmp")) return 135;
+      sandbox.menu.open = true;
+      sandbox.point(100, -100, 100);
+      renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);
+      sandbox.draw();
+      if (SDL_SaveBMP(screen, "build/menu14.bmp")) return 122;
+      sandbox.menu.open = false;
+      // Shared north and west faces must be independent of build order.
+      auto savedRoom = sandbox.rooms[0];
+      for (int axis = 1; axis <= 2; axis++)
+        for (int reverse = 0; reverse < 2; reverse++)
+          for (int blue = 0; blue < 2; blue++) {
+            sandbox.count = 2;
+            sandbox.rooms[reverse] = {40, 40, 4, blue ? 3 : 0, 0};
+            sandbox.rooms[1 - reverse] = {40 - (axis == 2 ? 4 : 0),
+                                          40 - (axis == 1 ? 4 : 0), 4,
+                                          blue ? 0 : 3, 4};
+            sandbox.rebuild();
+            for (int offset = 0; offset < 4; offset++) {
+              int t = 40 * 129 + offset * (axis == 1 ? 1 : 128);
+              if (sandbox.tiles[t][axis] != (blue ? 86 : 82) + axis - 1)
+                return 140;
+            }
+          }
+      sandbox.count = 1;
+      sandbox.rooms[0] = savedRoom;
+      sandbox.rebuild();
+      printf("Shared walls passed in both build orders and orientations\n");
+      for (int k = 1; k <= 2; k++) {
+        sandbox.type = k == 1 ? 1 : 3;
+        sandbox.home();
+        if (!sandbox.place()) return 123;
+        auto room = sandbox.rooms[k];
+        int base = room.y * 128 + room.x;
+        if (sandbox.tiles[base][1] != (k == 1 ? 82 : 86) ||
+            sandbox.tiles[base][2] != (k == 1 ? 83 : 87))
+          return 133;
+        if (k == 2) {
+          sandbox.rooms[k].windows = 255u & ~(1u << room.door);
+          sandbox.rebuild();
+          for (int pos = 0; pos < 8; pos++)
+            if (pos != room.door) {
+              auto edge = sandbox.edge(room, pos);
+              if (!sandbox.tiles[edge.outside][0] &&
+                  sandbox.tiles[edge.tile()][edge.layer()] !=
+                      135 + edge.layer())
+                return 134;
+            }
+          sandbox.rooms[k].windows = 0;
+          sandbox.rebuild();
+        }
+      }
+      // A reserved visit must not cut holes in a wall. Compare before
+      // the actor arrives, so there are no moving sprites in the images.
+      static Uint32 idleView[480][640];
+      for (int i = 0; i < 3; i++) {
+        auto& room = sandbox.rooms[i];
+        int original = room.door;
+        for (int slot = 0; slot < 8; slot++) {
+          room.door = slot;
+          sandbox.rebuild();
+          int vx = (room.x - room.y) * 32, vy = (room.x + room.y + 3) * 16;
+          renderRegion(screen, {0, 0, 640, 480}, vx, vy, true);
+          for (int y = 0; y < 480; y++)
+            memcpy(idleView[y], (Uint8*)screen->pixels + y * screen->pitch,
+                   640 * 4);
+          auto& trip = rec.trips[i];
+          auto saved = trip;
+          trip.visit.state = Consultation::Waiting;
+          trip.index = 0;
+          trip.n = 2;
+          renderRegion(screen, {0, 0, 640, 480}, vx, vy, true);
+          for (int y = 0; y < 480; y++)
+            if (memcmp(idleView[y], (Uint8*)screen->pixels + y * screen->pitch,
+                       640 * 4))
+              return 156;
+          trip = saved;
+        }
+        room.door = original;
+        sandbox.rebuild();
+      }
+      printf("24 door placements retained the same walls during referrals\n");
+      rec.editing = false;
+      int seat = 0;
+      for (int disease = 1; disease <= 3; disease++) {
+        if (disease == 3) {
+          int outside =
+              sandbox.edge(sandbox.rooms[0], sandbox.rooms[0].door).outside;
+          for (int radius = 2; radius < 10 && !seat; radius++)
+            for (int dy = -radius; dy <= radius && !seat; dy++)
+              for (int dx = -radius; dx <= radius && !seat; dx++) {
+                int t = outside + 128 * dy + dx;
+                rec.facing = 1;
+                if (!rec.benchValid(sandbox, t)) continue;
+                sandbox.x = t % 128;
+                sandbox.y = t / 128;
+                rec.benchButton(sandbox, SDL_CONTROLLER_BUTTON_A);
+                seat = t;
+              }
+          if (!seat || !rec.bench[seat]) return 142;
+        }
+        rec.mode = disease;
+        rec.patient = disease == 1 ? 0 : 1;
+        if (!rec.add(sandbox, d) || (disease == 3 && d.patients[0])) return 124;
+        auto& incoming = rec.inbound(d);
+        if (!incoming.moving() || incoming.path[incoming.n - 1] != d.front() ||
+            incoming.visit.enlarged != (disease == 3))
+          return 138;
+        if (disease == 3) {
+          int t = incoming.path[0];
+          cx = People::worldX(t);
+          cy = People::worldY(t);
+          renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);
+          if (SDL_SaveBMP(screen, "build/arrival14.bmp")) return 139;
+        }
+        int id = disease == 3 ? 2 : 1;
+        auto r = sandbox.rooms[id];
+        sandbox.x = r.x + 1;
+        sandbox.y = r.y + 1;
+        cx = (r.x - r.y) * 32;
+        cy = (r.x + r.y + r.size - 1) * 16;
+        sandbox.menu.x = 530000;
+        sandbox.menu.y = 340000;
+        bool shot = false;
+        for (int j = 0; j < 7000 && rec.departed < disease; j++) {
+          sandbox.tickOffices(50);
+          if (rec.diagnosed == disease && !sandbox.clinics[id].origin) {
+            auto& gp = sandbox.staff[0];
+            Uint32 oldCycles = gp.cycles;
+            for (int delay = 0; delay < 800; delay++) sandbox.tickOffices(50);
+            if (rec.trips[0].active() || gp.cycles == oldCycles ||
+                !rec.trips[Reception::firstWait].active())
+              return 141;
+            if (seat) {
+              if (!rec.standing[seat]) return 143;
+              sandbox.x = seat % 128;
+              sandbox.y = seat / 128;
+              rec.benchButton(sandbox, SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+              if (!rec.bench[seat]) return 144;
+              int oldX = cx, oldY = cy;
+              cx = People::worldX(seat);
+              cy = People::worldY(seat);
+              renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);
+              if (SDL_SaveBMP(screen, "build/bench14a.bmp")) return 145;
+              cx = oldX;
+              cy = oldY;
+              sandbox.x = r.x + 1;
+              sandbox.y = r.y + 1;
+            }
+            if (!sandbox.equip(id)) return 125;
+            auto& clinic = sandbox.clinics[id];
+            for (int f = 0; f < 11; f++)
+              clinic.meander(r.size, sandbox.entry(r, r.door), 50, false);
+            if (clinic.tile == clinic.worker()) return 147;
+          }
+          auto& v = rec.trips[id].visit;
+          if (v.state == Consultation::Seated && !shot &&
+              sandbox.clinics[id].step == (id == 2 ? 1 : 3)) {
+            if (sandbox.clinics[id].tile != sandbox.clinics[id].worker())
+              return 148;
+            if (v.enlarged != (id == 2)) return 126;
+            renderRegion(screen, {0, 0, 640, 480}, cx, cy, true);
+            sandbox.draw();
+            char file[64];
+            snprintf(file, sizeof file, "build/clinic%d.bmp", disease);
+            if (SDL_SaveBMP(screen, file)) return 127;
+            shot = true;
+          }
+          if (v.state == Consultation::Return && v.enlarged) return 128;
+        }
+        printf("Case %d diagnosed %d cured %d departed %d\n", disease,
+               rec.diagnosed, rec.cured, rec.departed);
+        if (!shot || rec.departed != disease || rec.diagnosed != disease ||
+            rec.cured != disease)
+          return 129;
+      }
+      sandbox.x = seat % 128;
+      sandbox.y = seat / 128;
+      rec.benchButton(sandbox, SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+      if (rec.benches || rec.standing[seat]) return 146;
+      printf(
+          "GP activity, standing wait, bench reservation and treatment "
+          "transfer passed\n");
+      // Queue a second Pharmacy patient before the first has left.
+      // A long walk to the map exit must not reserve the treatment room.
+      auto& rx = rec.trips[1];
+      int doorTile =
+          sandbox.edge(sandbox.rooms[1], sandbox.rooms[1].door).outside;
+      rx.visit.state = Consultation::Depart;
+      rx.visit.patient = 0;
+      rx.disease = 1;
+      rx.index = rx.units = rx.retry = 0;
+      rx.n = 1;
+      int wait = Reception::firstWait;
+      int start = sandbox.edge(sandbox.rooms[0], sandbox.rooms[0].door).outside;
+      if (!rec.route(sandbox, start, Reception::queueGoal, 2, 1, wait))
+        return 149;
+      for (int f = 0; f < 5000 && rec.trips[wait].moving(); f++)
+        rec.tick(sandbox, 50);
+      if (!rec.trips[wait].active()) return 150;
+      rec.followUp(sandbox, 1, 50);
+      if (rx.active() || !rec.leaving || !rec.homePath[doorTile]) return 151;
+      rec.tick(sandbox, 50);
+      if (!rx.active() || rx.disease != 2 || !rec.leaving) return 152;
+      for (int f = 0; f < 5000 && (rx.active() || rec.leaving); f++)
+        sandbox.tickOffices(50);
+      if (rec.leaving || rx.active() || rec.departed != 5) return 153;
+      for (auto n : rec.homePath)
+        if (n) return 154;
+      for (auto n : rec.homeAt)
+        if (n) return 155;
+      rec.departed = rec.cured = 3;
+      printf(
+          "Pharmacy accepted next referral during previous patient's walk "
+          "home\n");
+      // Overlapping traffic with repeated random diseases must drain cleanly.
+      rec.arrivals = true;
+      int admitted = d.served;
+      for (int j = 0; j < 24000; j++) {
+        sandbox.tickOffices(50);
+        if (d.served + d.count >= admitted + 12) rec.arrivals = false;
+        if (rec.departed >= 15) break;
+      }
+      printf("Mixed run: served %d diagnosed %d cured %d departed %d\n",
+             d.served - admitted, rec.diagnosed, rec.cured, rec.departed);
+      if (rec.departed != 15 || rec.diagnosed != 15 || rec.cured != 15 ||
+          d.count)
+        return 136;
+      for (auto t : rec.traffic)
+        if (t) return 137;
+      for (int i = 2; i >= 1; i--) {
+        sandbox.x = sandbox.rooms[i].x;
+        sandbox.y = sandbox.rooms[i].y;
+        if (!sandbox.remove()) return 130;
+      }
+      sandbox.menu.x = 320000;
+      sandbox.menu.y = 240000;
+      sandbox.type = rec.mode = rec.patient = 0;
       rec.undo(d);
       rec.undo(d);
       printf("20-person limit and parallel GP visits passed\n");
@@ -1221,7 +1496,10 @@ extern "C" int main() {
   if (!window || !(screen = SDL_GetWindowSurface(window))) return fail();
   int number = 1;
   if (!initAssets() || !changeMap(number)) return fail();
+  sandbox.reception.mode = 4;
+  sandbox.reception.randomState = SDL_GetTicks() | 1u;
   people.reset();
+  int pointerX = 320000, pointerY = 240000;
   bool actors = true;
   problem = calendar.message;
   if (!calendar.init()) return fail();
@@ -1259,6 +1537,15 @@ extern "C" int main() {
       int button = event.cbutton.button;
       if (sandbox.active) {
         if (sandbox.busy >= 0 && button != SDL_CONTROLLER_BUTTON_B) continue;
+        if (sandbox.menu.open) {
+          sandbox.menu.button(sandbox, button);
+          if (!sandbox.menu.open) {
+            sandbox.menu.x = pointerX;
+            sandbox.menu.y = pointerY;
+            sandbox.focus();
+          }
+          continue;
+        }
         if (sandbox.furnish >= 0) {
           sandbox.officeButton(button);
           sandbox.focus();
@@ -1288,6 +1575,10 @@ extern "C" int main() {
           sandbox.focus();
           continue;
         }
+        if (sandbox.reception.benching) {
+          sandbox.reception.benchButton(sandbox, button);
+          continue;
+        }
         if (sandbox.reception.editing) {
           sandbox.reception.button(sandbox, button);
           continue;
@@ -1297,12 +1588,10 @@ extern "C" int main() {
             sandbox.reception.editing = true;
             break;
           case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
-            sandbox.edit = sandbox.selected();
-            if (sandbox.edit >= 0 &&
-                sandbox.reception.trips[sandbox.edit].active())
-              sandbox.edit = -1;
-            if (sandbox.edit >= 0)
-              sandbox.slot = sandbox.rooms[sandbox.edit].door;
+            pointerX = sandbox.menu.x;
+            pointerY = sandbox.menu.y;
+            sandbox.menu.open = true;
+            doorAudio.play(11);
             break;
           case SDL_CONTROLLER_BUTTON_A:
             if (sandbox.selected() >= 0)
@@ -1314,13 +1603,17 @@ extern "C" int main() {
             sandbox.remove();
             break;
           case SDL_CONTROLLER_BUTTON_X:
-            sandbox.type = (sandbox.type + 1) % 3;
+            sandbox.type = (sandbox.type + 1) % 4;
             sandbox.extra = 0;
             break;
           case SDL_CONTROLLER_BUTTON_Y:
             if (sandbox.selected() >= 0 &&
                 !sandbox.rooms[sandbox.selected()].type) {
               sandbox.enterOffice();
+              break;
+            }
+            if (sandbox.selected() >= 0) {
+              sandbox.equip(sandbox.selected());
               break;
             }
             sandbox.extra = (sandbox.extra + 1) % 3;
@@ -1425,6 +1718,12 @@ extern "C" int main() {
            sandbox.hall.mode == FreeBuild::Hall::Placing ||
            sandbox.staff[sandbox.furnish].stage < 0) &&
           pad && sandbox.busy < 0 && sandbox.edit < 0) {
+        dirty |= sandbox.point(
+            speed(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX), 0,
+                  0),
+            speed(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY), 0,
+                  0),
+            SDL_min(dt, 100u));
         int u = speed(
             SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX),
             SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT),
@@ -1433,9 +1732,9 @@ extern "C" int main() {
             SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY),
             SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP),
             SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN));
-        if (sandbox.furnish < 0)
+        if (!sandbox.menu.open && sandbox.furnish < 0)
           dirty |= sandbox.pan(u, v, wasTitle ? 0 : dt);
-        else
+        else if (!sandbox.menu.open)
           dirty |= sandbox.move((u > 0) - (u < 0), (v > 0) - (v < 0), start);
       }
       if (dirty) {

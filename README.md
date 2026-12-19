@@ -2,30 +2,34 @@
 
 An unofficial port of [CorsixTH](https://github.com/CorsixTH/CorsixTH) to the original Xbox, built with NXDK and SDL2. The project adapts the open-source reimplementation of Bullfrog's *Theme Hospital*.
 
-**Build 13a is a development preview.** A 20-patient queue and referrals to multiple GP offices passed original Xbox testing in Build 13. An original Xbox retest confirmed that the filing cabinet no longer clips through the wall in Build 13a.
+**Build 14b passed testing on an original Xbox. This is a development preview.** A 20-patient queue and referrals to multiple GP offices passed original Xbox testing in Build 13. An original Xbox retest confirmed that the filing cabinet no longer clips through the wall in Build 13a.
 
 ## Required game files
 
 You must supply your own *Theme Hospital* data. The original game files are excluded from this repository.
 
-| Source | Build 13a status |
+| Source | Build 14 status |
 | --- | --- |
 | Original retail PC CD | Tested with the supplied compressed CD edition |
 | [Steam](https://store.steampowered.com/app/2229820/Theme_Hospital/) | Xbox compatibility unverified |
 | [GOG](https://www.gog.com/game/theme_hospital) | Xbox compatibility unverified |
-| [Downloadable demo](https://github.com/CorsixTH/CorsixTH/wiki/Getting-Started) | One level only. Build 13a requires all 12 levels, so the demo alone cannot build this version. |
+| [Downloadable demo](https://github.com/CorsixTH/CorsixTH/wiki/Getting-Started) | One level only. Build 14 requires all 12 levels, so the demo alone cannot build this version. |
 
 The desktop CorsixTH project supports more data layouts than this preview. The current converter expects the retail CD's filenames, archive layout and animation tables.
 
 ## What you can try
 
 - Browse all 12 retail maps with controller scrolling, animated characters and wall visibility controls.
-- Press **X** on the title screen to enter Free Build on ToxiCity. Pan freely with the left stick or D-pad. Build a GP's Office, Pharmacy or Ward shell, move doors and add windows.
+- Press **X** on the title screen to enter Free Build on ToxiCity. Pan freely with the left stick or D-pad. Move the syringe with the right stick. **Black** opens the hospital menu. Use the D-pad or syringe to highlight a button, **A** to select and **B** to close. Choose **Doors and windows** over an idle room. **White** still removes rooms.
 - Select a GP's Office and press **Y** to furnish it. Place a desk, filing cabinet, patient chair and one of two doctors. The doctor will walk between the cabinet and desk automatically.
 - In an on-duty office, **X** selects a patient. Press **A** to admit them at the door or **Y** to place them in a nearby corridor.
 - Click the left stick in the Free Build layout to open reception. Use **Y** to rotate a desk and **A** to place it. Press **A** again to assign a receptionist, then **X** to choose a patient and **A** to add them to the line. Reception sends patients to available GP offices automatically.
 
-Layouts last until you exit the executable. Diagnosis routing, campaign progression, saving and custom map creation are still pending.
+- Build a Pharmacy and an Inflator Room. Press **Y** over each new room to install its equipment and assign a nurse or doctor respectively.
+- Choose **Benches** from the Black menu. Rotate with **Y**, place with **A** and remove unused benches with **White**. Patients waiting for treatment can sit while the GP sees someone else.
+- Turn on **Auto arrivals** in the hospital menu. Each new patient gets a random condition and walks from an entrance to reception. After diagnosis, Uncommon Cold and Heaped Piles go to the Pharmacy. Male Bloaty Head patients go to the blue-tiled Inflator Room. Cured patients walk out of the hospital.
+
+Layouts last until you exit the executable. This prototype assumes successful diagnosis and treatment. The Ward is a shell. Campaign progression, saving and custom map creation are still pending.
 
 ## Build and run
 

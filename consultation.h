@@ -23,8 +23,11 @@ struct Consultation {
       anim = 0;
   int completed = 0, retries = 0;
   bool reverse = false, audible = true;
-  int bank() const { return 31 + patient * 14; }
+  bool enlarged = false;
+  int bank() const { return enlarged ? 84 : 31 + patient * 14; }
   bool active() const { return state != Ready; }
+  bool talking() const { return state == Seated && anim == bank() + 7; }
+  int exchange = 0;
   bool seated() const { return state >= Sit && state <= Stand; }
   bool walking() const {
     return state == Approach || state == StepIn || state == StepOut ||
@@ -91,7 +94,13 @@ struct Consultation {
       case Seated: {
         // chair.lua weights the east/south idle, nod and talk animations
         // 16:3:1.
-        int roll = east ? gp.randomBelow(20) : 0;
+        // Give each visible consultation one spoken exchange and a nod,
+        // then return to the chair.lua weighting for subsequent loops.
+        int roll = !east           ? 0
+                   : exchange == 0 ? 19
+                   : exchange == 1 ? 16
+                                   : gp.randomBelow(20);
+        ++exchange;
         anim = bank() + (roll < 16 ? 2 + east : roll < 19 ? 6 : 7);
         break;
       }
@@ -140,6 +149,7 @@ struct Consultation {
           begin(Approach, o, size, gp);
           break;
         case Sit:
+          exchange = 0;
           gp.loops = 0;
           begin(Seated, o, size, gp);
           break;

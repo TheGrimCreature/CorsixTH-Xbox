@@ -1,4 +1,109 @@
-# CorsixTH on original Xbox - ToxiCity Free Build 13a
+# CorsixTH on original Xbox - ToxiCity Free Build 14b
+
+## Build 14b hardware check
+
+Build 14b passed the original Xbox hardware test.
+
+From Build 14a replace only `default.xbe` from `build/update14b`.
+From Build 14 use the regenerated two-file `build/update14a` folder.
+Older instructions below record earlier behavior.
+
+1. Place adjacent GP, Pharmacy and Inflator rooms with doors facing
+   different directions. Watch the walls during referrals, entry,
+   treatment and exit, including while the reception editor is open.
+   Only the foreground of the office being furnished should fade.
+2. Put a Pharmacy far from the hospital entrance. Send several Cold or
+   Piles patients through two GPs. Watch a bench and the Pharmacy door.
+   The next patient can approach while the previous patient walks home.
+   The staff member and door must be available before the next treatment.
+3. Repeat with Bloaty Head and check the doctor returns to position.
+   With two clinics staffed, look for overlapping visits. Stop arrivals
+   and check that the Cured and Left counters converge.
+
+### Source behavior checked
+
+In CorsixTH Lua, `room.lua` sets the default maximum to one patient.
+Neither `rooms/pharmacy.lua` nor `rooms/inflation.lua` overrides it.
+Their multi-use callbacks finish treatment through `dealtWithPatient`.
+`humanoid_actions/walk.lua` notifies the room after crossing the door.
+`Room:onHumanoidLeave` removes the occupant and tries to advance the
+door queue, subject to door and staff availability. `queue.lua` prioritizes
+departures. `humanoid_actions/queue.lua` manages waiting positions.
+`game_ui.lua` controls wall transparency separately from treatment.
+
+The Xbox port uses fixed waiting slots and independent departure paths.
+The host suite compares 24 idle and reserved door views and checks that a
+second Pharmacy referral starts before the previous patient reaches the exit.
+
+## Build 14a hardware check
+
+From Build 14 copy both files from `build/update14a`. From 13a use
+the regenerated 11-file `build/update14` folder. Clean installs use `build/disc`.
+
+1. Place adjoining GP and Inflator rooms in both orders. Check that the
+   visible interior stays white on the GP side and blue on the Inflator side.
+2. Press Black and choose Benches. Use Y to rotate, A to place, White
+   to remove an unused bench and B to finish. Leave the approach clear.
+3. Leave one clinic unequipped. Send a matching patient through reception.
+   Check that the GP resumes work and the patient finds a reachable bench.
+   Try removing an occupied bench. It should stay in place. Without a free
+   seat the patient can wait standing. Add a bench while they wait.
+4. Press Y over the missing clinic to equip and staff it. Watch the
+   patient get up, walk to treatment and leave the hospital.
+5. Observe the nurse and Inflator doctor between visits. Both should
+   walk and pause inside their rooms. A patient may briefly wait outside
+   while staff return to the equipment. Check that treatment starts.
+6. Enable automatic arrivals and check the queue drains after switching
+   them off. Up to 20 referrals can wait independently. With no free
+   waiting slot or reachable waiting spot, a patient can still wait at
+   the GP door. The doctor should keep moving.
+
+## Build 14 hardware check
+
+From Build 13a copy **all 11 files** from `build/update14` into your existing
+game folder. A clean install uses `build/disc`. Earlier sections describe
+historical builds and their controls.
+
+1. Press X at the title. Pan with the left stick or D-pad. Move the retail
+   syringe with the right stick and check that the tip selects the intended
+   tile. Start resets the view and pointer.
+2. Press Black in layout mode. Use the syringe or D-pad to highlight a
+   menu button. A selects and B closes. To edit a room, point at it before
+   opening the menu and choose Doors and windows. White still removes.
+3. Build and staff a GP's Office as in Build 13. Leave furnishing with B.
+   Build a Pharmacy and an Inflator Room with clear door approaches. Press
+   Y over each to equip it and assign the required staff. Check white tiles
+   in the Pharmacy and blue walls and window surrounds in the Inflator Room.
+4. Click the left stick, place a reception desk with A and press A again
+   to staff it. Leave space for the line. Press B to return to layout.
+5. In the Black menu enable Auto arrivals. It starts off. Every eight
+   seconds the game attempts an arrival at a staffed desk with a free
+   approach. Each roll is independent of Manual and may repeat. Turn
+   arrivals off to let the queue drain.
+6. Follow a patient from outside to reception, through check-in, a GP visit,
+   treatment and out through an entrance. Check that typing stops during
+   the seated exchange. Face the chair east or south to see the mouth.
+   The GP may resume typing after the patient stands.
+7. To force a case, cycle Manual with A, then add a patient with A at
+   a staffed reception desk. Wait for that arrival to join the line
+   before adding another at the same desk. GP only retains the old queue
+   test. Direct admission inside the GP editor also remains a consultation
+   test. Use reception for the full route.
+8. For Uncommon Cold and Heaped Piles listen for the cabinet, tap, pour
+   and swallow. For Bloaty Head verify a male patient with an enlarged head
+   until the pop, then a normal head after reinflation. Listen for the pop
+   and pump. Check repeated use and animation speed.
+9. Dx, Cured and Left count completed diagnoses, cures and departures.
+   The second line shows the latest diagnosis and the number awaiting
+   Pharmacy (Rx) or Inflator referral. In the original Build 14 a missing or occupied clinic held
+   the referral at the GP door and reserved that GP. Build and staff the
+   missing clinic to continue. In Build 14 a clinic stayed reserved until its patient
+   reached the exit. Check that the counters converge after arrivals stop.
+
+The host run checks 120 randomized arrivals with cancellation, three
+specific cases and 12 additional automatic visits. Inspect `build/menu14.bmp`,
+`build/arrival14.bmp` and `build/clinic1.bmp` through `build/clinic3.bmp`.
+Hardware timing, audio sync and memory stability still need verification.
 
 ## Build 13a filing cabinet rendering
 

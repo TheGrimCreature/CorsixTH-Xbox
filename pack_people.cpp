@@ -46,7 +46,15 @@ int main() {
       678, 680, 702, 704, 694, 696, 736, 744, 182, 184, 16, 18, 24, 26, 2824,
       2826, 2814, 2818, 2832, 2834, 3002, 2994, 258, 260, 0, 2, 8, 10,
       // Reception desk, receptionist idle and walk from staff_reception.lua.
-      2062, 2064, 3676, 3678, 3668, 3670};
+      2062, 2064, 3676, 3678, 3668, 3670, 1578, 1590, 1594, 1630, 3104, 1666,
+      1662, 3108, 1638, 3112, 1598, 572, 464, 478, 482, 496, 576, 1650, 42,
+      // Bloaty Head male, same chair, door and motion banks as the GP patient.
+      678, 680, 702, 704, 694, 696, 736, 744, 182, 184, 16, 18, 24, 26,
+      // Retail seated idle and talking poses for both doctors.
+      710, 712, 726, 728, 710, 712, 726, 728,
+      // bench.lua idle, male, female and Bloaty Head pairs.
+      112, 114, 96, 98, 146, 148, 216, 218, 232, 234, 224, 226, 240, 242, 96,
+      98, 146, 148, 216, 218, 1206, 1208};
   const int variants[5][6] = {{2, 4, 0, 0, 0, 0},
                               {4, 6, 0, 0, 0, 0},
                               {0, 0, 0, 0, 0, 2},
@@ -71,12 +79,26 @@ int main() {
         unsigned e = word(list, i * 2) * 6;
         if (e >= elements.size()) break;
         int layer = elements.at(e + 4) >> 4, variant = elements.at(e + 5);
-        int actor = k >= 54 ? (k - 54) / 14 : item ? 2 : door ? 0 : k / 4;
+        int actor =
+            k >= 149 ? 3
+            : k >= 88
+                ? (k == 92 || k == 95 || k == 97 || (k >= 137 && k <= 142) ? 1
+                                                                           : 0)
+            : k >= 54 ? (k - 54) / 14
+            : item    ? 2
+            : door    ? 0
+                      : k / 4;
         bool secondDoctor = k >= 41 && k < 54 && k != 52;
         if (variant &&
             (layer >= 6 ||
-             variant !=
-                 (secondDoctor && layer == 5 ? 4 : variants[actor][layer])))
+             variant != ((((k >= 143 && k < 149) || (k >= 107 && k < 121) ||
+                           (k >= 100 && k <= 104)) &&
+                          layer == 0)
+                             ? 12
+                         : k >= 88 && layer == 5 ? (k >= 125 && k < 129 ? 4 : 2)
+                         : secondDoctor && layer == 5
+                             ? 4
+                             : variants[actor][layer])))
           continue;
         unsigned t = word(elements, e);
         int x = elements[e + 2] - 141 + width / 2,
@@ -87,8 +109,10 @@ int main() {
             flags = elements[e + 4] & 15;
         int w = tab.at(t + 4), h = tab.at(t + 5);
         if (!w || !h) continue;
-        if (x < 0 || x + w > width || y < 0 || y + h > height)
+        if (x < 0 || x + w > width || y < 0 || y + h > height) {
+          fprintf(stderr, "%d %d %d %d %d\n", k, x, y, w, h);
           throw std::runtime_error("actor bounds");
+        }
         unsigned p = dword(tab, t);
         int pos = 0;
         bool full = false;
@@ -146,6 +170,36 @@ int main() {
                                        : 1))
       throw std::runtime_error("unexpected animation length");
   }
+  // Append a single-frame bank for the pointer and each printable character.
+  auto sheet = [&](const char* data, const char* index, int first, int last) {
+    auto raw = read(data), entries = read(index);
+    for (int j = first; j <= last; j++) {
+      unsigned off = dword(entries, j * 6);
+      int w = entries.at(j * 6 + 4), h = entries.at(j * 6 + 5);
+      office.insert(office.end(), {1, 96, 112, uint8_t(w), uint8_t(h), 0});
+      Bytes glyph(w * h, 255);
+      int pos = 0;
+      bool full = false;
+      while (pos < w * h) {
+        int run = raw.at(off++);
+        if (!run) {
+          if (!full) pos += w - pos % w;
+          full = false;
+          continue;
+        }
+        if (run >= 128)
+          pos += 256 - run;
+        else
+          while (run--) glyph.at(pos++) = raw.at(off++);
+        full = pos % w == 0;
+      }
+      office.insert(office.end(), glyph.begin(), glyph.end());
+    }
+  };
+  sheet("../game_files/DATA/MPOINTER.DAT", "../game_files/DATA/MPOINTER.TAB", 1,
+        1);
+  sheet("../game_files/QDATA/FONT01V.DAT", "../game_files/QDATA/FONT01V.TAB", 0,
+        96);
   auto out = fopen("build/disc/PEOPLE.BIN", "wb");
   if (!out || fwrite(output.data(), 1, output.size(), out) != output.size() ||
       fclose(out))

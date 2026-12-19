@@ -1,5 +1,5 @@
 #pragma once
-#include "consultation.h"
+#include "clinic.h"
 
 // ReceptionDesk uses the centre tile for the staffed desk and the two
 // opposite approach tiles for the patient and receptionist respectively.
@@ -16,22 +16,134 @@ struct Reception {
     int front() const { return tile + delta(dir); }
     int back() const { return tile - delta(dir); }
     Uint16 line[capacity]{};
-    Uint8 patients[capacity]{};
+    Uint8 illness[capacity]{}, patients[capacity]{};
   } desks[maxDesks];
   // Route storage is fixed so dispatch never allocates on the Xbox heap.
+  static constexpr int firstWait = 256 + maxDesks,
+                       endWait = firstWait + capacity;
   struct Trip {
     Consultation visit;
+    int disease = 0, retry = 0, seatTime = 0;
+    Uint32 order = 0;
     Uint16 path[512]{};
     int n = 0, index = 0, units = 0;
     bool active() const { return visit.active(); }
     bool moving() const { return active() && index + 1 < n; }
-  } trips[256];
-  bool editing = false;
+  } trips[endWait];
+  // Homeward walkers no longer own a room or exclusively reserve a corridor.
+  // Track remaining tiles separately to protect paths during construction.
+  static constexpr int exitSlots = 256;
+  struct Departure {
+    Uint16 path[512], next;
+    int index, n, units, bank;
+  } departures[exitSlots]{};
+  Uint16 homeAt[16384]{}, homePath[16384]{};
+  Uint32 nextOrder = 0;
+  int leaving = 0;
+  void linkExit(int i) {
+    auto& a = departures[i];
+    auto& head = homeAt[a.path[a.index]];
+    a.next = head;
+    head = i + 1;
+  }
+  bool tickDepartures(int dt) {
+    if (!leaving) return false;
+    for (auto& a : departures)
+      if (a.n) homeAt[a.path[a.index]] = 0;
+    for (int i = 0; i < exitSlots; i++) {
+      auto& a = departures[i];
+      if (!a.n) continue;
+      a.units += dt * animationFPS;
+      if (a.units >= walkUnits) {
+        a.units -= walkUnits;
+        --homePath[a.path[a.index++]];
+        if (a.index + 1 == a.n) {
+          --homePath[a.path[a.index]];
+          a.n = 0;
+          --leaving;
+          ++departed;
+          continue;
+        }
+      }
+      linkExit(i);
+    }
+    return true;
+  }
+  Uint16 standing[16384]{};
+  static constexpr int entrance = -2, exitDoor = -1;
+  static int arrivalId(int desk) { return 256 + desk; }
+  Trip& inbound(Desk& d) { return trips[arrivalId(int(&d - desks))]; }
+  bool approaching(const Desk& d) const {
+    return trips[arrivalId(int(&d - desks))].active();
+  }
+  bool editing = false, arrivals = false, benching = false;
+  static constexpr int seatGoal = 4, queueGoal = 5;
+  Uint8 bench[16384]{}, approach[16384]{};
+  int facing = 0, benches = 0;
+  static int pose(const Trip& w, int dir, int phase) {
+    return 108 + 6 * (w.disease == 3 ? 2 : w.visit.patient) + 2 * phase +
+           Office::eastArt(dir);
+  }
+  template <class Map>
+  bool benchValid(Map& m, int t) const {
+    int front = t + delta(facing);
+    return clear(m, t) && !approach[t] && clear(m, front) &&
+           m.canStep(t, front) && m.valid({t % 128, t / 128, 1, 0});
+  }
+  template <class Map>
+  void benchButton(Map& m, int b) {
+    int t = m.x + 128 * m.y;
+    if (b == SDL_CONTROLLER_BUTTON_B) benching = false;
+    if (b == SDL_CONTROLLER_BUTTON_Y) facing = (facing + 1) % 4;
+    if (b == SDL_CONTROLLER_BUTTON_A && benchValid(m, t)) {
+      bench[t] = facing + 1;
+      ++approach[t + delta(facing)];
+      ++benches;
+      doorAudio.play(7);
+    }
+    if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER && bench[t] && !traffic[t] &&
+        !standing[t]) {
+      --approach[t + delta(bench[t] - 1)];
+      bench[t] = 0;
+      --benches;
+    }
+  }
+  template <class Map>
+  void benchHUD(Map& m) const {
+    int t = m.x + 128 * m.y;
+    bool ok = !bench[t] && benchValid(m, t);
+    if (!bench[t])
+      officeArt.paint(screen, {0, 0, 640, 480}, 320 + People::worldX(t) - cx,
+                      240 + People::worldY(t) - cy,
+                      106 + Office::eastArt(facing), 0, facing >= 2, true);
+    SDL_Rect box = {32, 390, 576, 64};
+    SDL_FillRect(screen, &box, 0x102437);
+    const char* names[] = {"NORTH", "EAST", "SOUTH", "WEST"};
+    drawText(screen, 46, 401,
+             bench[t] ? (traffic[t] || standing[t] ? "BENCH RESERVED"
+                                                   : "WHITE REMOVE")
+             : ok     ? "A PLACE BENCH"
+                      : "BLOCKED",
+             ok ? 0x68ffbe : 0xffcb78);
+    drawText(screen, 400, 401, names[bench[t] ? bench[t] - 1 : facing],
+             0xffffff);
+    drawText(screen, 46, 428, "Y ROTATE    B DONE", 0xffffff);
+  }
+  int mode = 0, arrivalTime = 0, diagnosed = 0, cured = 0, departed = 0,
+      last = 0;
+  static const char* condition(int id) {
+    const char* names[] = {"GP only", "Uncommon Cold", "Heaped Piles",
+                           "Bloaty Head", "Mixed cases"};
+    return names[id];
+  }
+  static int destination(int id) { return id == 3 ? 3 : 1; }
   int direction = 0, patient = 0, finished = 0;
   Uint8 centres[16384]{}, reserved[16384]{}, lineAt[16384]{};
   Uint16 traffic[16384]{};
   int selected(int t) const { return int(centres[t]) - 1; }
-  bool occupied(int t) const { return reserved[t] || lineAt[t] || traffic[t]; }
+  bool occupied(int t) const {
+    return reserved[t] || lineAt[t] || traffic[t] || standing[t];
+  }
   int freeSlot() const {
     for (int i = 0; i < maxDesks; i++)
       if (!desks[i].tile) return i;
@@ -50,7 +162,7 @@ struct Reception {
   }
   template <class Map>
   bool valid(const Map& m, int t, int dir) const {
-    if (freeSlot() < 0 || !clear(m, t)) return false;
+    if (freeSlot() < 0 || approach[t] || !clear(m, t)) return false;
     for (int i = 0; i < 4; i++) {
       int n = t + delta((dir + i) % 4);
       if (!clear(m, n) || !m.canStep(t, n)) return false;
@@ -70,9 +182,17 @@ struct Reception {
     doorAudio.play(7);
     return true;
   }
+  Uint32 randomState = 0xa5b34321u;
+  int randomCase() {
+    randomState ^= randomState << 13;
+    randomState ^= randomState >> 17;
+    randomState ^= randomState << 5;
+    return 1 + randomState % 3;
+  }
   template <class Map>
-  bool add(Map& m, Desk& d) {
-    if (traffic[d.front()] || d.shift || d.count == capacity) return false;
+  bool add(Map& m, Desk& d, bool automatic = false) {
+    if (approaching(d) || traffic[d.front()] || d.shift || d.count == capacity)
+      return false;
     int t = d.front();
     // Prefer a straight line. Bend around walls and other occupied tiles.
     if (d.count) {
@@ -92,14 +212,30 @@ struct Reception {
       }
     }
     d.noSpace = false;
+
+    int disease = automatic || mode == 4 ? randomCase() : mode;
+    int sex = disease == 3 ? 0 : automatic ? int(randomState >> 31) : patient;
+    if (disease &&
+        !route(m, t, entrance, disease, sex, arrivalId(int(&d - desks)))) {
+      d.noSpace = true;
+      return false;
+    }
     lineAt[t] = d.count + 1;
     d.line[d.count] = t;
-    d.patients[d.count++] = patient;
+    d.illness[d.count] = disease;
+    d.patients[d.count++] = sex;
     return true;
   }
   void undo(Desk& d) {
     if (d.shift) return;
     d.noSpace = false;
+    if (approaching(d)) {
+      auto& trip = inbound(d);
+      for (int j = trip.index; j < trip.n; j++)
+        if (traffic[trip.path[j]] == 1 + int(&trip - trips))
+          traffic[trip.path[j]] = 0;
+      trip.visit.cancel();
+    }
     if (d.count) {
       lineAt[d.line[--d.count]] = 0;
       if (!d.count) {
@@ -141,64 +277,276 @@ struct Reception {
         add(m, d);
     }
   }
+  // A checked-in patient reserves a corridor path until each tile clears.
   template <class Map>
-  bool dispatch(Map& m, Desk& d) {
+  bool route(Map& m, int start, int target, int disease, int sex,
+             int source = -1, bool passLine = false) {
     static Uint16 parent[16384], queue[16384], goals[16384];
     memset(goals, 0, sizeof goals);
-    bool available = false;
+    bool available = target < 0;
+    if (target == seatGoal) {
+      if (!benches) return false;
+      for (int t = 0; t < 16384; t++)
+        if (bench[t] && !traffic[t] && !standing[t]) {
+          goals[t] = source + 1;
+          available = true;
+        }
+    }
     for (int i = 0; i < m.count; i++) {
       auto r = m.rooms[i];
-      if (r.type || m.staff[i].stage < 0 || !m.offices[i].ready() ||
-          trips[i].active() || i == m.edit || i == m.furnish ||
-          m.busy == m.threshold(r))
+      if (target == queueGoal && r.type == destination(disease) &&
+          m.clinics[i].origin) {
+        // Leave the doorway clear for the patient coming out.
+        int door = m.edge(r, r.door).outside;
+        for (int k = 0; k < 4; k++) {
+          int t = door + delta(k);
+          if (t != start && clear(m, t) && m.canStep(door, t)) {
+            goals[t] = source + 1;
+            available = true;
+          }
+        }
+      }
+      if (r.type != target || trips[i].active() || i == m.edit ||
+          i == m.furnish || m.busy == m.threshold(r))
+        continue;
+      if (target == 0 ? (m.staff[i].stage < 0 || !m.offices[i].ready())
+                      : (!m.clinics[i].origin || m.clinics[i].returning))
         continue;
       goals[m.edge(r, r.door).outside] = i + 1;
       available = true;
     }
-    if (!available) return false;
+    if (!available || (traffic[start] && target != exitDoor)) return false;
     memset(parent, 0xff, sizeof parent);
     int head = 0, tail = 1;
-    queue[0] = d.front();
-    parent[d.front()] = d.front();
+    queue[0] = parent[start] = start;
     while (head < tail) {
       int t = queue[head++];
-      if (goals[t]) {
-        int i = goals[t] - 1;
+      bool outside = People::cell(t)[7] & 16;
+      if (goals[t] || (outside && target < 0)) {
+        int i = target < 0 ? source : goals[t] - 1;
         auto& trip = trips[i];
-        auto r = m.rooms[i];
-        auto e = m.edge(r, r.door);
         int n = 1;
-        for (int u = t; u != d.front(); u = parent[u]) n++;
+        for (int u = t; u != start; u = parent[u]) n++;
+        // Search from reception outwards and walk the path in reverse.
+        if (target == entrance) {
+          if (n < 2 || n > 512 - capacity) return false;
+          trip.visit.state = Consultation::Waiting;
+          trip.visit.patient = sex;
+          trip.visit.enlarged = disease == 3;
+          trip.disease = disease;
+          trip.index = trip.units = 0;
+          trip.n = n;
+          for (int j = 0; j < n; j++) {
+            trip.path[j] = t;
+            traffic[t] = i + 1;
+            t = parent[t];
+          }
+          return true;
+        }
         if (n > 512) return false;
-        trip.visit.patient = d.patients[0];
-        if (!trip.visit.admit(m.offices[i], r.size, m.entry(r, r.door),
-                              e.inside > e.outside, m.staff[i]))
-          return false;
+        if (target == exitDoor) {
+          int slot = 0;
+          while (slot < exitSlots && departures[slot].n) ++slot;
+          if (slot == exitSlots || n < 2) return false;
+          auto& a = departures[slot];
+          a.index = a.units = 0;
+          a.n = n;
+          a.bank = 41 + 14 * sex;
+          for (int j = n - 1; j >= 0; j--) {
+            a.path[j] = t;
+            ++homePath[t];
+            t = parent[t];
+          }
+          ++leaving;
+          linkExit(slot);
+          return true;
+        }
+        trip.visit.patient = sex;
+        trip.visit.enlarged = disease == 3 && target >= 0;
+        trip.seatTime = bench[start] ? 2000 : 0;
+        if (target == seatGoal || target == queueGoal) {
+          trip.visit.state = Consultation::Depart;
+        } else {
+          auto r = m.rooms[i];
+          auto e = m.edge(r, r.door);
+          if (!target) {
+            if (!trip.visit.admit(m.offices[i], r.size, m.entry(r, r.door),
+                                  e.inside > e.outside, m.staff[i]))
+              return false;
+          } else if (target > 0) {
+            auto& v = trip.visit;
+            v.state = Consultation::Waiting;
+            v.tile = v.entry = m.entry(r, r.door);
+            v.reverse = e.inside > e.outside;
+            v.frame = v.units = 0;
+          }
+        }
+        trip.disease = disease;
+
+        trip.retry = 0;
         trip.index = trip.units = 0;
         trip.n = n;
         for (int j = n - 1; j >= 0; j--) {
           trip.path[j] = t;
-          traffic[t] = i + 1;
+          if (n > 1) traffic[t] = i + 1;
           t = parent[t];
         }
         return true;
       }
       for (int k = 0; k < 4; k++) {
         int u = t + delta(k);
-        if (u < 0 || u >= 16384 || parent[u] != 65535 || occupied(u) ||
-            !m.corridor(u) || People::cell(u)[1] || !m.canStep(t, u))
+        if (u < 0 || u >= 16384 || parent[u] != 65535 ||
+            (occupied(u) && !(target == exitDoor && passLine) &&
+             !(passLine && (lineAt[u] || standing[u]) && !traffic[u] &&
+               !reserved[u])) ||
+            !m.canStep(t, u))
+          continue;
+        if (bench[t] && u != t + delta(bench[t] - 1)) continue;
+        if (bench[u]) {
+          if (target != seatGoal || !goals[u] || t != u + delta(bench[u] - 1))
+            continue;
+        } else if (!(target < 0 && (People::cell(u)[7] & 16)) &&
+                   (!m.corridor(u) || People::cell(u)[1]))
           continue;
         parent[u] = t;
         queue[tail++] = u;
       }
     }
+    // A stationary reception line can span an entire corridor. Allow
+    // referrals and departures to cross it only if there is no clear path.
+    if (!passLine && target != entrance)
+      return route(m, start, target, disease, sex, source, true);
     return false;
   }
   template <class Map>
+  bool dispatch(Map& m, Desk& d) {
+    return route(m, d.front(), 0, d.illness[0], d.patients[0]);
+  }
+  template <class Map>
+  void followUp(Map& m, int i, int dt) {
+    auto& trip = trips[i];
+    if ((trip.retry -= dt) > 0) return;
+    trip.retry = 500;
+    auto r = m.rooms[i];
+    int start = m.edge(r, r.door).outside;
+    if (r.type) {
+      if (route(m, start, exitDoor, trip.disease, trip.visit.patient, i)) {
+        trip.visit.cancel();
+        for (int j = firstWait; j < endWait; j++)
+          if (trips[j].active() && destination(trips[j].disease) == r.type)
+            trips[j].retry = 0;
+      }
+      return;
+    }
+    bool queued = false;
+    for (int j = firstWait; j < endWait; j++)
+      if (trips[j].active() &&
+          destination(trips[j].disease) == destination(trip.disease) &&
+          !trips[j].moving())
+        queued = true;
+    if (!queued && route(m, start, destination(trip.disease), trip.disease,
+                         trip.visit.patient)) {
+      trip.visit.cancel();
+      return;
+    }
+    // Step off the threshold into a separate waiting slot. Keep the
+    // diagnosis with the patient so a new consultation can start.
+    if (traffic[start]) return;
+    int slot = firstWait;
+    while (slot < endWait && trips[slot].active()) ++slot;
+    if (slot == endWait) return;
+    trips[slot].order = ++nextOrder;
+    if (route(m, start, seatGoal, trip.disease, trip.visit.patient, slot) ||
+        route(m, start, queueGoal, trip.disease, trip.visit.patient, slot)) {
+      trip.visit.cancel();
+      return;
+    }
+    for (int k = 0; k < 4; k++) {
+      int u = start + delta(k);
+      if (!clear(m, u) || !m.canStep(start, u)) continue;
+      bool entranceTile = false;
+      for (int side = 0; side < 4; side++) {
+        int n = u + delta(side);
+        if (m.canStep(u, n) && (People::cell(n)[7] & 16)) entranceTile = true;
+      }
+      if (entranceTile) continue;
+      auto& w = trips[slot];
+      w.visit = trip.visit;
+      w.disease = trip.disease;
+      w.retry = 0;
+      w.index = w.units = 0;
+      w.n = 2;
+      w.path[0] = start;
+      w.path[1] = u;
+      traffic[start] = traffic[u] = slot + 1;
+      trip.visit.cancel();
+      return;
+    }
+  }
+  template <class Map>
   bool tick(Map& m, int dt) {
-    bool dirty = false;
+    bool dirty = tickDepartures(dt);
+    // Reused slots must not let a new arrival jump an older referral.
+    int ready[capacity], count = 0;
+    for (int i = firstWait; i < endWait; i++)
+      if (trips[i].active()) {
+        int j = count++;
+        while (j && trips[ready[j - 1]].order > trips[i].order) {
+          ready[j] = ready[j - 1];
+          --j;
+        }
+        ready[j] = i;
+      }
+    for (int k = 0; k < count; k++) {
+      int i = ready[k];
+      auto& w = trips[i];
+      if (!w.active()) continue;
+      int t = w.path[w.n - 1];
+      if (w.moving()) {
+        walk(w, dt);
+        dirty = true;
+        if (!w.moving()) {
+          standing[t] = i + 1;
+          if (bench[t]) w.seatTime = 2000;
+        }
+      }
+      if (w.seatTime) {
+        w.seatTime = SDL_max(0, w.seatTime - dt * animationFPS);
+        if (!w.seatTime && abs(People::worldX(t) - cx) < 340 &&
+            abs(People::worldY(t) - cy) < 260)
+          doorAudio.play(9);
+        dirty = true;
+        continue;
+      }
+      if (w.moving() || (w.retry -= dt) > 0) continue;
+      w.retry = 500;
+      if (route(m, t, destination(w.disease), w.disease, w.visit.patient)) {
+        standing[t] = 0;
+        w.visit.cancel();
+        dirty = true;
+      } else if (!bench[t] &&
+                 route(m, t, seatGoal, w.disease, w.visit.patient, i)) {
+        standing[t] = 0;
+        dirty = true;
+      }
+    }
+    if (arrivals && (arrivalTime += dt) >= 8000) {
+      arrivalTime = 0;
+      Desk* shortest = nullptr;
+      for (auto& d : desks)
+        if (d.staffed && !approaching(d) && !d.shift && d.count < capacity &&
+            (!shortest || d.count < shortest->count))
+          shortest = &d;
+      if (shortest && add(m, *shortest, true)) dirty = true;
+    }
     for (auto& d : desks) {
       if (!d.tile || !d.staffed) continue;
+      if (approaching(d)) {
+        auto& a = inbound(d);
+        dirty = true;
+        if (a.moving()) walk(a, dt);
+        if (!a.moving() && !d.shift) a.visit.cancel();
+      }
       if (d.staffWalk) {
         d.staffWalk = SDL_max(0, d.staffWalk - dt * animationFPS);
         dirty = true;
@@ -213,7 +561,7 @@ struct Reception {
         }
         continue;
       }
-      if (!d.count) continue;
+      if (d.count <= int(approaching(d))) continue;
       d.elapsed += dt;
       // reception_desk.lua: 4 + 50 * (1 - skill) ticks at skill 0.5.
       if (d.elapsed < 2900) continue;
@@ -227,7 +575,19 @@ struct Reception {
       d.elapsed = 0;
       d.served++;
       --d.count;
-      for (int i = 0; i < d.count; i++) d.patients[i] = d.patients[i + 1];
+      for (int i = 0; i < d.count; i++) {
+        d.patients[i] = d.patients[i + 1];
+        d.illness[i] = d.illness[i + 1];
+      }
+      if (approaching(d)) {
+        // The queue shrank while the new patient was walking to its tail.
+        // Follow the vacated tile once the queue takes its next step.
+        auto& a = inbound(d);
+        int tail = d.line[d.count - 1];
+        a.path[a.n++] = tail;
+        // The front tile is still occupied by the departing GP referral.
+        if (d.count > 1) traffic[tail] = 1 + int(&a - trips);
+      }
       if (d.count)
         d.shift = walkUnits;
       else
@@ -237,14 +597,27 @@ struct Reception {
       auto& trip = trips[i];
       if (!trip.moving()) continue;
       dirty = true;
-      trip.units += dt * animationFPS;
-      if (trip.units >= walkUnits) {
-        traffic[trip.path[trip.index++]] = 0;
-        trip.units -= walkUnits;
-        if (!trip.moving()) traffic[trip.path[trip.index]] = 0;
-      }
+      walk(trip, dt);
     }
     return dirty;
+  }
+  void walk(Trip& trip, int dt) {
+    if (trip.seatTime) {
+      trip.seatTime = SDL_max(0, trip.seatTime - dt * animationFPS);
+      int t = trip.path[0];
+      if (!trip.seatTime && abs(People::worldX(t) - cx) < 340 &&
+          abs(People::worldY(t) - cy) < 260)
+        doorAudio.play(10);
+      return;
+    }
+    trip.units += dt * animationFPS;
+    if (trip.units >= walkUnits) {
+      traffic[trip.path[trip.index++]] = 0;
+      trip.units -= walkUnits;
+      if (!trip.moving() &&
+          traffic[trip.path[trip.index]] == 1 + int(&trip - trips))
+        traffic[trip.path[trip.index]] = 0;
+    }
   }
   static void person(SDL_Surface* dst, SDL_Rect clip, int px, int py, int bank,
                      int d, int progress) {
@@ -258,6 +631,21 @@ struct Reception {
                     flip);
   }
   void paint(SDL_Surface* dst, SDL_Rect clip, int t, int px, int py) const {
+    if (bench[t]) {
+      int dir = bench[t] - 1;
+      int id = standing[t] ? standing[t] : traffic[t];
+      if (id) {
+        const auto& w = trips[id - 1];
+        if (standing[t] || (w.seatTime && w.path[0] == t)) {
+          int phase = !standing[t] ? 2 : w.seatTime ? 0 : 1;
+          officeArt.paint(dst, clip, px, py, pose(w, dir, phase),
+                          w.seatTime && w.seatTime <= 1000 ? 1 : 0, dir >= 2);
+          return;
+        }
+      }
+      officeArt.paint(dst, clip, px, py, 106 + Office::eastArt(dir), 0,
+                      dir >= 2);
+    }
     if (centres[t]) {
       auto& d = desks[centres[t] - 1];
       bool behind = d.dir == 0 || d.dir == 3;
@@ -276,17 +664,28 @@ struct Reception {
         // The departing patient has the front tile to themselves.
         int source = int(lineAt[t]) - 1;
         int j = source - (d.shift ? 1 : 0);
-        if (j < 0 || j >= d.count || d.line[source] != t) continue;
+        if (j < 0 || j >= d.count - int(approaching(d)) || d.line[source] != t)
+          continue;
         int dest = d.shift ? d.line[j] : j ? d.line[j - 1] : d.tile;
-        person(dst, clip, px, py, 41 + 14 * d.patients[j], dest - t,
+        person(dst, clip, px, py,
+               d.illness[j] == 3 ? 94 : 41 + 14 * d.patients[j], dest - t,
                d.shift ? walkUnits - d.shift : -1);
         break;
       }
     }
+    if (standing[t])
+      person(dst, clip, px, py, trips[standing[t] - 1].visit.bank() + 10, 1,
+             -1);
+    for (int id = homeAt[t]; id;) {
+      const auto& a = departures[id - 1];
+      int d = a.path[a.index + 1] - t;
+      person(dst, clip, px + (d > 0 ? 4 : -4), py, a.bank, d, a.units);
+      id = a.next;
+    }
     if (traffic[t]) {
       auto& trip = trips[traffic[t] - 1];
       if (trip.moving() && trip.path[trip.index] == t)
-        person(dst, clip, px, py, 41 + 14 * trip.visit.patient,
+        person(dst, clip, px, py, trip.visit.bank() + 10,
                trip.path[trip.index + 1] - t, trip.units);
     }
   }
@@ -339,8 +738,12 @@ struct Reception {
         drawText(screen, 46, 402, "A ASSIGN RECEPTIONIST", green);
       else {
         SDL_snprintf(text, sizeof text, "A ADD %s   LINE %d   %s",
-                     patient ? "FEMALE" : "MALE", d.count,
+                     mode == 3 ? "MALE"
+                     : patient ? "FEMALE"
+                               : "MALE",
+                     d.count,
                      d.count == capacity ? "FULL"
+                     : approaching(d)    ? "ARRIVING"
                      : d.noSpace         ? "NO SPACE"
                      : d.shift           ? "MOVING"
                      : d.waiting         ? "WAIT FOR GP"

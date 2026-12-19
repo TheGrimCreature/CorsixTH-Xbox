@@ -85,12 +85,12 @@ struct Office {
   }
 };
 struct OfficeArt {
-  uint8_t bytes[2250001];
-  const uint8_t* frames[65][100];
-  int length[65];
+  uint8_t bytes[5600001];
+  const uint8_t* frames[226][100];
+  int length[226];
   bool load() {
     size_t n = readAsset(ROOT "OFFICE.BIN", bytes, sizeof bytes), offset = 0;
-    for (int k = 0; k < 65; k++) {
+    for (int k = 0; k < 226; k++) {
       if (offset >= n) return false;
       length[k] = bytes[offset++];
       if (!length[k] || length[k] > 100) return false;
@@ -181,13 +181,37 @@ struct GPCycle {
     if (!o.ready() || o.items[4].pos < 0) return;
     tile = o.items[4].pos;
     profile = o.items[4].dir;
+    consulting = false;
     stage = units = loops = 0;
     cycles = 0;
     seed += tile * 37 + 1;
     deskLoops = 5 + randomBelow(9);
     prepare(o, size);
   }
+  // The retail consultation banks are separate from desk.lua's work cycle.
+  // Run the diagnosis clock independently of the one/two-frame face poses.
+  bool consulting = false;
+  int conversation = 0;
+  void discuss(const Office& o, int dt, bool listening) {
+    if (!consulting) {
+      consulting = true;
+      conversation = units = frame = 0;
+    }
+    conversation += dt * animationFPS;
+    while (conversation >= 10000) {
+      conversation -= 10000;
+      ++loops;
+    }
+    bool east = Office::eastArt(o.items[0].dir);
+    bool speaking = !listening && conversation < 8000;
+    anim = 98 + profile * 4 + east + 2 * speaking;
+    frame = (conversation / 2000) % officeArt.length[anim];
+  }
   void tick(const Office& o, int size, int dt, bool keepSeated = false) {
+    if (consulting) {
+      consulting = false;
+      prepare(o, size);
+    }
     units += dt * animationFPS;
     while (stage >= 0) {
       // Cabinet frames last 100 ms as in Build 11. Keep the same time

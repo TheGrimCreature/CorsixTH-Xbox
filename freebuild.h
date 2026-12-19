@@ -1,9 +1,11 @@
 #pragma once
+#include "menu.h"
 #include "people.h"
 #include "reception.h"
 
 // Room minimums and floor IDs follow Lua/rooms/{gp,pharmacy,ward}.lua.
-// Wall sprites follow Lua/walls/white.lua. The retail level stays immutable.
+// Wall sprites follow Lua/walls/{white,blue}.lua. The retail level stays
+// immutable.
 struct FreeBuild {
   struct Room {
     int x, y, size, type;
@@ -48,7 +50,38 @@ struct FreeBuild {
   int furnish = -1, choice = 0, rotation = 0;
   GPCycle staff[256];
   Consultation consult;
+  HospitalMenu menu;
   Reception reception;
+  bool equip(int i) {
+    if (i < 0 || i >= count || reception.trips[i].active() || clinics[i].origin)
+      return false;
+    auto r = rooms[i];
+    if (r.type != 1 && r.type != 3) return false;
+    if (!clinics[i].setup(r.type, r.size, entry(r, r.door))) return false;
+    doorAudio.play(7);
+    return true;
+  }
+  HospitalMenu officePointer;
+  void alignPointer() {
+    officePointer.x = (320 + 32 * (x - y) - cx) * 1000;
+    officePointer.y = (240 + 16 * (x + y) - cy) * 1000;
+  }
+  bool point(int u, int v, int dt) {
+    if (furnish >= 0) {
+      if (hall.mode != Hall::Idle || staff[furnish].stage >= 0 ||
+          !officePointer.move(u, v, dt))
+        return false;
+      int a = cx + officePointer.px() - 320, b = cy + officePointer.py() - 240;
+      auto r = rooms[furnish];
+      x = SDL_max(r.x, SDL_min(r.x + r.size - 1, (2 * b + a + 32) / 64));
+      y = SDL_max(r.y, SDL_min(r.y + r.size - 1, (2 * b - a + 32) / 64));
+      return true;
+    }
+    if (!menu.move(u, v, dt)) return false;
+    if (!menu.open) mapFocus();
+    return true;
+  }
+  Clinic clinics[256];
   // Route within the office view so the entire walk stays on screen.
   struct Hall {
     enum Mode { Idle, Placing, Arriving, Inside, Leaving };
@@ -122,7 +155,17 @@ struct FreeBuild {
     bool redraw = reception.tick(*this, dt);
     for (int i = 0; i < count; i++) {
       auto& gp = staff[i];
-      if (gp.stage < 0) continue;
+      auto& trip = reception.trips[i];
+      redraw |= clinics[i].resetDoctor(trip.visit, dt);
+      if (trip.active() && !trip.moving() && trip.disease &&
+          trip.visit.state == Consultation::Depart) {
+        // Referral retries must not pause the doctor's work cycle.
+        if (!rooms[i].type) gp.tick(offices[i], rooms[i].size, dt);
+        reception.followUp(*this, i, dt);
+        redraw = true;
+        continue;
+      }
+      if (gp.stage < 0 && !clinics[i].origin) continue;
       auto r = rooms[i];
       gp.audible = abs((r.x - r.y) * 32 - cx) < 320 + r.size * 32 &&
                    abs((r.x + r.y + r.size - 1) * 16 - cy) < 300 + r.size * 16;
@@ -133,13 +176,40 @@ struct FreeBuild {
           hall.mode = hall.mode == Hall::Arriving ? Hall::Inside : Hall::Idle;
         redraw = true;
       }
-      auto& trip = reception.trips[i];
+      if (r.type) {
+        auto& clinic = clinics[i];
+        if (!trip.active() || trip.visit.state == Consultation::Waiting) {
+          bool called = trip.active() && !trip.moving();
+          if (clinic.meander(r.size, entry(r, r.door), dt, called) &&
+              gp.audible)
+            redraw = true;
+          if (called &&
+              (clinic.tile != clinic.worker() || clinic.tile != clinic.next))
+            continue;
+        }
+        if (trip.active() && !trip.moving()) {
+          trip.visit.audible = gp.audible;
+          clinics[i].tick(trip.visit, r.size, dt);
+          if (trip.visit.state == Consultation::Depart) ++reception.cured;
+          redraw = true;
+        }
+        continue;
+      }
       bool automatic = trip.active() && !trip.moving();
-      gp.tick(offices[i], r.size, dt, visiting || automatic);
+      auto& listener = visiting ? consult : trip.visit;
+      if ((visiting || automatic) && listener.seated())
+        gp.discuss(offices[i], dt, listener.talking());
+      else
+        gp.tick(offices[i], r.size, dt, visiting || automatic);
       if (automatic) {
         trip.visit.audible = gp.audible;
         trip.visit.tick(offices[i], r.size, gp, dt);
         if (!trip.active()) ++reception.finished;
+        if (trip.disease && trip.visit.state == Consultation::Depart) {
+          ++reception.finished;
+          ++reception.diagnosed;
+          reception.last = trip.disease;
+        }
         redraw |= gp.audible;
       }
       if (visiting) {
@@ -153,8 +223,8 @@ struct FreeBuild {
         }
         redraw = true;
       }
-      if (gp.audible &&
-          (gp.walking() || before != gp.stage || frame != gp.frame))
+      if (gp.audible && (gp.walking() || before != gp.stage ||
+                         frame != gp.frame || gp.consulting))
         redraw = true;
     }
     return redraw;
@@ -180,6 +250,8 @@ struct FreeBuild {
     int i = selected();
     if (i < 0 || rooms[i].type || reception.trips[i].active()) return;
     furnish = i;
+    focus();
+    alignPointer();
     choice = rotation = 0;
     repeatX = repeatY = 0;
   }
@@ -278,6 +350,10 @@ struct FreeBuild {
     const auto& guest = i == furnish ? consult : reception.trips[i].visit;
     auto r = rooms[i];
     int p = local(r, t % 128, t / 128);
+    if (r.type) {
+      clinics[i].paint(dst, clip, p, px, py, guest);
+      return;
+    }
     auto& gp = staff[i];
     bool running = gp.stage >= 0;
     for (int k = 0; k <= 4; k++) {
@@ -549,7 +625,8 @@ struct FreeBuild {
   }
   bool corridor(int t) const {
     auto c = People::cell(t);
-    return !(c[5] & 1) && !(c[7] & 16) && !tiles[t][0] && !reception.centres[t];
+    return !(c[5] & 1) && !(c[7] & 16) && !tiles[t][0] &&
+           !reception.centres[t] && !reception.bench[t];
   }
   bool usable(Edge e) const {
     return !reception.occupied(e.outside) && corridor(e.outside) &&
@@ -574,7 +651,8 @@ struct FreeBuild {
       for (int i = 0; i < r.size; ++i) {
         int t = (r.y + j) * 128 + r.x + i;
         auto c = People::cell(t);
-        if (reception.occupied(t) || !corridor(t) || (c[5] & 2) || c[1])
+        if (reception.homePath[t] || reception.approach[t] ||
+            reception.occupied(t) || !corridor(t) || (c[5] & 2) || c[1])
           return false;
         for (int d : dirs) {
           int next = t + d;
@@ -622,7 +700,9 @@ struct FreeBuild {
     Uint32 bit = 1u << slot;
     if ((!usable(e) && !(r.windows & bit)) || slot == r.door) return false;
     if (door) {
-      if ((r.windows & bit) || !offices[edit].valid(r.size, entry(r, slot)))
+      if ((clinics[edit].origin &&
+           !clinics[edit].fits(r.size, entry(r, slot))) ||
+          (r.windows & bit) || !offices[edit].valid(r.size, entry(r, slot)))
         return false;
       r.door = slot;
     } else
@@ -638,13 +718,20 @@ struct FreeBuild {
       int first = r.y * 128 + r.x;
       for (int i = 0; i < r.size; ++i) {
         for (int j = 0; j < r.size; ++j) {
-          if (!r.type) owner[first + i + 128 * j] = k + 1;
-          tiles[first + i + 128 * j][0] = r.type == 2 ? 21 : 18 + r.type;
+          if (r.type != 2) owner[first + i + 128 * j] = k + 1;
+          tiles[first + i + 128 * j][0] = r.type == 2   ? 21
+                                          : r.type == 3 ? 17
+                                                        : 18 + r.type;
         }
-        tiles[first + i][1] = 82;
-        tiles[first + 128 * i][2] = 83;
-        tiles[first + 128 * r.size + i][1] = 90;
-        tiles[first + r.size + 128 * i][2] = 91;
+        int wall = r.type == 3 ? 86 : 82;
+        tiles[first + i][1] = wall;
+        tiles[first + 128 * i][2] = wall + 1;
+        // The visible face belongs to the room on the near side.
+        // Never cover its interior with a neighbour's exterior.
+        if (!tiles[first + 128 * r.size + i][1])
+          tiles[first + 128 * r.size + i][1] = wall + 8;
+        if (!tiles[first + r.size + 128 * i][2])
+          tiles[first + r.size + 128 * i][2] = wall + 9;
       }
     }
     for (int k = 0; k < count; ++k) {
@@ -653,8 +740,8 @@ struct FreeBuild {
         auto e = edge(r, p);
         if (p == r.door)
           tiles[e.tile()][e.layer()] = doorCode;
-        else if (r.windows & (1u << p))
-          tiles[e.tile()][e.layer()] = 127 + e.layer();
+        else if ((r.windows & (1u << p)) && !tiles[e.outside][0])
+          tiles[e.tile()][e.layer()] = (r.type == 3 ? 135 : 127) + e.layer();
       }
     }
     cacheValid = false;
@@ -663,6 +750,7 @@ struct FreeBuild {
     Room r = plan();
     if (!valid(r)) return false;
     r.door = pickDoor(r);
+    clinics[count] = Clinic{};
     staff[count] = GPCycle{};
     staff[count].seed += count * 91;
     offices[count] = Office{};
@@ -676,6 +764,7 @@ struct FreeBuild {
     rooms[index] = rooms[--count];
     offices[index] = offices[count];
     staff[index] = staff[count];
+    clinics[index] = clinics[count];
     if (index != count) {
       reception.trips[index] = reception.trips[count];
       for (auto& id : reception.traffic)
@@ -702,6 +791,8 @@ struct FreeBuild {
     y = oy;
   }
   void home() {
+    menu.x = 320000;
+    menu.y = 240000;
     findSite();
     mapView.reset((x - y) * 32, (x + y) * 16);
   }
@@ -709,8 +800,11 @@ struct FreeBuild {
   void mapFocus() {
     cx = mapView.x();
     cy = mapView.y();
-    x = (mapView.u + 32000) / 64000;
-    y = (mapView.v + 32000) / 64000;
+    int dx = menu.px() - 320, dy = menu.py() - 240;
+    x = SDL_max(
+        1, SDL_min(126, (mapView.u + 32000 + (2 * dy + dx) * 1000) / 64000));
+    y = SDL_max(
+        1, SDL_min(126, (mapView.v + 32000 + (2 * dy - dx) * 1000) / 64000));
   }
   bool pan(int vx, int vy, Uint32 dt) {
     if ((!vx && !vy) || busy >= 0 || furnish >= 0 || edit >= 0) return false;
@@ -764,9 +858,22 @@ struct FreeBuild {
       y = SDL_max(r.y, SDL_min(y, r.y + r.size - 1));
     }
     focus();
+    alignPointer();
     return true;
   }
   void draw() const {
+    if (!menu.open) drawLayout();
+    int i = selected();
+    if (furnish >= 0 && staff[furnish].stage < 0)
+      officePointer.draw(reception, type, false);
+    if (edit < 0 && furnish < 0 && busy < 0)
+      menu.draw(reception, type, i >= 0 && !reception.trips[i].active());
+  }
+  void drawLayout() const {
+    if (reception.benching) {
+      reception.benchHUD(*this);
+      return;
+    }
     if (reception.editing) {
       reception.draw(*this);
       return;
@@ -786,7 +893,7 @@ struct FreeBuild {
                               : SDL_MapRGB(screen->format, 255, 115, 114);
     Uint32 navy = SDL_MapRGB(screen->format, 9, 27, 42);
     // Diamond outlines use the same world projection as renderRegion.
-    if (busy < 0 && edit < 0)
+    if (busy < 0 && edit < 0 && (index < 0 || !reception.trips[index].active()))
       for (int i = 0; i < r.size; ++i)
         for (int j = 0; j < r.size; ++j) {
           int px = 320 + 32 * (r.x + i - r.y - j) - cx,
@@ -802,21 +909,55 @@ struct FreeBuild {
                 SDL_FillRect(screen, &edges[e], ink);
           }
         }
-    SDL_Rect marker = {316 + (x - y) * 32 - cx, 236 + (x + y) * 16 - cy, 8, 8};
-    if (busy < 0 && edit < 0) SDL_FillRect(screen, &marker, white);
     SDL_Rect bar = {32, 24, 576, 40}, footer = {32, 390, 576, 64};
     SDL_FillRect(screen, &bar, navy);
     SDL_FillRect(screen, &footer, navy);
-    drawText(screen, 46, 36, "TOXICITY   FREE BUILD", green);
+    char stats[96];
+    SDL_snprintf(stats, sizeof stats, "Dx %d   Cured %d   Left %d",
+                 reception.diagnosed, reception.cured, reception.departed);
+    HospitalMenu::label(43, 34, stats, green);
     char line[42];
-    SDL_snprintf(line, sizeof line, "ROOMS %d", count);
-    drawText(screen, 458, 36, line, white);
+    SDL_snprintf(line, sizeof line, "Rooms %d", count);
+    HospitalMenu::label(475, 34, line, white);
+    int waiting[4] = {};
+    for (int i = 0; i < count; ++i) {
+      auto& job = reception.trips[i];
+      if (!rooms[i].type && job.visit.state == Consultation::Depart &&
+          job.disease)
+        ++waiting[Reception::destination(job.disease)];
+    }
+    for (int i = Reception::firstWait; i < Reception::endWait; i++) {
+      auto& job = reception.trips[i];
+      if (job.active()) ++waiting[Reception::destination(job.disease)];
+    }
+    if (reception.last) {
+      HospitalMenu::box(32, 64, 576, 26, navy);
+      SDL_snprintf(stats, sizeof stats, "%s   Rx %d   Inflator %d",
+                   Reception::condition(reception.last), waiting[1],
+                   waiting[3]);
+      HospitalMenu::label(43, 65, stats, gold);
+    }
     if (index >= 0 && reception.trips[index].active()) {
       const auto& trip = reception.trips[index];
-      drawText(screen, 46, 402, "GP OFFICE", white);
+      drawText(screen, 46, 402,
+               r.type == 1   ? "PHARMACY"
+               : r.type == 3 ? "INFLATOR"
+                             : "GP OFFICE",
+               white);
       drawText(screen, 266, 402,
-               trip.moving() ? "PATIENT ON WAY" : trip.visit.label(), green);
-      drawText(screen, 46, 428, "L3 RECEPTION   B TITLE", white);
+               trip.moving() ? "PATIENT ON WAY"
+               : trip.visit.state == Consultation::Depart
+                   ? (r.type              ? "WAIT FOR EXIT"
+                      : trip.disease == 3 ? "NEED INFLATOR"
+                                          : "NEED PHARMACY")
+               : r.type ? "TREATING"
+                        : trip.visit.label(),
+               green);
+      HospitalMenu::label(46, 426,
+                          (r.type || trip.visit.state == Consultation::Depart)
+                              ? Reception::condition(trip.disease)
+                              : "Consulting",
+                          white);
       return;
     }
     if (edit >= 0) {
@@ -852,19 +993,23 @@ struct FreeBuild {
       drawText(screen, 46, 428, "A MOVE DOOR   X WINDOW   B DONE", white);
       return;
     }
-    const char* names[] = {"GP OFFICE", "PHARMACY", "WARD"};
+    const char* names[] = {"GP OFFICE", "PHARMACY", "WARD", "INFLATOR"};
     SDL_snprintf(line, sizeof line, "%s  %dX%d", names[r.type], r.size, r.size);
     drawText(screen, 46, 402, line, white);
     drawText(screen, 333, 402,
-             busy >= 0    ? "DOOR IN USE"
+             busy >= 0 ? "DOOR IN USE"
+             : index >= 0 && clinics[index].origin
+                 ? (r.type == 1 ? "NURSE READY" : "DOCTOR READY")
+             : index >= 0 && (r.type == 1 || r.type == 3)
+                 ? (r.type == 1 ? "Y EQUIP AND NURSE" : "Y EQUIP AND DOCTOR")
              : index >= 0 ? "A  TEST DOOR"
              : ready      ? "A  BUILD"
                           : "BLOCKED",
              ink);
     drawText(screen, 46, 428,
-             index >= 0 && !r.type ? "Y FURNISH  BLACK WALLS  WHITE REMOVE"
-             : index >= 0          ? "BLACK WALLS   WHITE REMOVE   B TITLE"
-                                   : "X TYPE   Y SIZE   L3 RECEPTION   B TITLE",
+             index >= 0 && !r.type ? "Y FURNISH  BLACK MENU  WHITE REMOVE"
+             : index >= 0          ? "BLACK MENU   WHITE REMOVE   B TITLE"
+                                   : "X TYPE  Y SIZE  BLACK MENU  L3 DESK",
              white);
   }
 };
